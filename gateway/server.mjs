@@ -4,7 +4,7 @@
 // works with either one. Runs on a small server that stays on (Vercel cannot hold a WhatsApp connection open).
 import { createServer } from "node:http";
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, statfs, unlink, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
@@ -12,15 +12,16 @@ import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import makeWASocket, {
   Browsers,
+  BufferJSON,
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
   getContentType,
+  initAuthCreds,
   isJidGroup,
   jidNormalizedUser,
   normalizeMessageContent,
   proto,
-  useMultiFileAuthState,
 } from "baileys";
 import pino from "pino";
 import QRCode from "qrcode";
@@ -86,12 +87,174 @@ async function load() {
   if (!existsSync(SESSIONS_FILE)) return;
   for (const s of JSON.parse(await readFile(SESSIONS_FILE, "utf8"))) {
     sessions.set(s.token, { ...s, status: "disconnected", qr: null, sentByApi: new Set() });
-    // Already paired before: connects again on its own
-    if (existsSync(path.join(DATA, "auth", s.token, "creds.json"))) reconnect(sessions.get(s.token), 0);
+    // Already paired before: connects again on its own. A number whose QR code was never read waits for "Ler o QR code"
+    // (asking WhatsApp for QR codes nobody reads, every few minutes, forever, only gets the server frowned upon)
+    if (await paired(s.token)) reconnect(sessions.get(s.token), 0);
+    else if (existsSync(authDir(s.token))) sessions.get(s.token).lastError = { code: 0, reason: "falta ler o QR code", at: new Date().toISOString() };
   }
 }
 
 const authDir = (token) => path.join(DATA, "auth", token);
+// ---- The number's keys on disk (Wellington, 2026-11-30: "está desconectando o WhatsApp todo dia")
+// Cause: the disk (Railway volume) filled up with files, and Baileys' own useMultiFileAuthState writes each key file in
+// place (truncate, then write). With no space left the write failed halfway and creds.json was left EMPTY; the failed
+// save was also an unhandled rejection, which stopped the server. On restart every number read an empty creds.json,
+// started as a brand new device and asked for a QR code: all 4 numbers "disconnected" at once.
+// Here every file is written to a temporary file and only then renamed over the old one: a failed write (full disk,
+// server stopped in the middle) leaves the previous, good file in place. creds.json also keeps a copy (.bak) that is
+// read when the main file cannot be.
+
+const fileLocks = new Map();
+/** One write or read at a time per file. */
+function locked(file, fn) {
+  const prev = fileLocks.get(file) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => {});
+  fileLocks.set(file, tail);
+  tail.then(() => fileLocks.get(file) === tail && fileLocks.delete(file));
+  return next;
+}
+
+/** Writes a whole file or nothing: temporary file first, then a rename (atomic on the same disk). */
+export async function writeAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    await writeFile(tmp, text);
+    await rename(tmp, file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+const fixFileName = (file) => file?.replace(/\//g, "__")?.replace(/:/g, "-");
+const parse = (text) => JSON.parse(text, BufferJSON.reviver);
+
+/** Whether this number finished reading the QR code once (its keys name the WhatsApp account). */
+export async function paired(token) {
+  const creds = await readCreds(authDir(token));
+  return !!creds?.me?.id;
+}
+
+async function readCreds(folder) {
+  for (const name of ["creds.json", "creds.json.bak"]) {
+    const text = await readFile(path.join(folder, name), "utf8").catch(() => "");
+    try {
+      if (text.trim()) return parse(text);
+    } catch {
+      // A damaged file: try the copy
+    }
+  }
+  return null;
+}
+
+/** Same contract as Baileys' useMultiFileAuthState, with safe writes. */
+export async function safeAuthState(folder) {
+  await mkdir(folder, { recursive: true });
+  const write = (data, file) => {
+    const p = path.join(folder, fixFileName(file));
+    return locked(p, () => writeAtomic(p, JSON.stringify(data, BufferJSON.replacer)));
+  };
+  const read = (file) => {
+    const p = path.join(folder, fixFileName(file));
+    return locked(p, () => readFile(p, "utf8").then(parse)).catch(() => null);
+  };
+  const remove = (file) => {
+    const p = path.join(folder, fixFileName(file));
+    return locked(p, () => unlink(p).catch(() => {}));
+  };
+  const creds = (await readCreds(folder)) || initAuthCreds();
+  let backedUp = 0;
+  return {
+    state: {
+      creds,
+      keys: {
+        get: async (type, ids) => {
+          const data = {};
+          await Promise.all(
+            ids.map(async (id) => {
+              let value = await read(`${type}-${id}.json`);
+              if (type === "app-state-sync-key" && value) value = proto.Message.AppStateSyncKeyData.fromObject(value);
+              data[id] = value;
+            }),
+          );
+          return data;
+        },
+        set: async (data) => {
+          const tasks = [];
+          for (const category in data) for (const id in data[category]) {
+            const value = data[category][id];
+            const file = `${category}-${id}.json`;
+            tasks.push(value ? write(value, file) : remove(file));
+          }
+          await Promise.all(tasks);
+        },
+      },
+    },
+    saveCreds: async () => {
+      await write(creds, "creds.json");
+      // The copy: once paired, refreshed at most every 10 minutes
+      if (creds.me?.id && Date.now() - backedUp > 600_000) {
+        backedUp = Date.now();
+        await write(creds, "creds.json.bak");
+      }
+    },
+  };
+}
+
+// ---- Disk: the volume is small (Railway), so it is watched and the files already copied to the CRM's Drive go away
+const LOW_FREE = Number(process.env.DISK_LOW_MB || 150) * 1024 * 1024;
+const LOW_PCT = 0.12;
+
+export async function diskInfo(dir = DATA) {
+  const st = await statfs(dir);
+  const total = st.blocks * st.bsize;
+  const free = st.bavail * st.bsize;
+  return { totalMB: Math.round(total / 1048576), freeMB: Math.round(free / 1048576), usedPct: total ? Math.round((1 - free / total) * 100) : 0 };
+}
+
+/** Every file (not its .json) under data/media, oldest first. */
+async function mediaFiles() {
+  const root = path.join(DATA, "media");
+  const out = [];
+  for (const dir of await readdir(root).catch(() => [])) {
+    for (const name of await readdir(path.join(root, dir)).catch(() => [])) {
+      if (name.endsWith(".json")) continue;
+      const file = path.join(root, dir, name);
+      const st = await stat(file).catch(() => null);
+      if (st?.isFile()) out.push({ file, size: st.size, at: st.mtimeMs, part: name.endsWith(".part") });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Low on space: frees it before the keys can no longer be saved. Half-downloaded leftovers (.part) older than an hour go
+ * first, then the oldest files (the CRM copies every file to the Drive within minutes, and plays it from there when the
+ * server no longer has it), until 25% of the disk is free.
+ */
+export async function freeDisk(force = false) {
+  const disk = await diskInfo();
+  const low = disk.freeMB * 1048576 < LOW_FREE || disk.freeMB < disk.totalMB * LOW_PCT;
+  if (!low && !force) return { disk, removed: 0 };
+  const goal = disk.totalMB * 0.25;
+  let freeMB = disk.freeMB;
+  let removed = 0;
+  const files = await mediaFiles();
+  const hourAgo = Date.now() - 3_600_000;
+  const order = [...files.filter((f) => f.part && f.at < hourAgo), ...files.filter((f) => !f.part)];
+  for (const f of order) {
+    if (freeMB >= goal) break;
+    await rm(f.file, { force: true });
+    await rm(`${f.file}.json`, { force: true });
+    freeMB += f.size / 1048576;
+    removed++;
+  }
+  const after = await diskInfo();
+  log.warn({ before: disk, after, removed }, "disco quase cheio: arquivos antigos apagados (cópias ficam no Drive)");
+  return { disk: after, removed };
+}
+
 // Every file a number sends or receives (audio, photo, PDF, video) is kept here, named by the message id
 const mediaDir = (token) => path.join(DATA, "media", createHash("sha256").update(token).digest("hex").slice(0, 16));
 const safeId = (id) => String(id || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
@@ -133,7 +296,7 @@ async function start(s) {
     const latest = await fetchLatestBaileysVersion().catch(() => undefined);
     if (latest?.version) [waVersion, waVersionAt] = [latest.version, Date.now()];
   }
-  const { state, saveCreds } = await useMultiFileAuthState(authDir(s.token));
+  const { state, saveCreds } = await safeAuthState(authDir(s.token));
   const sock = makeWASocket({
     auth: state,
     logger: log,
@@ -153,7 +316,8 @@ async function start(s) {
   });
   s.sock = sock;
   s.status = "connecting";
-  sock.ev.on("creds.update", saveCreds);
+  // A failed save is logged (and the old keys stay on disk), never the end of the server
+  sock.ev.on("creds.update", () => saveCreds().catch((e) => log.error({ number: s.name, err: e.message }, "não conseguiu salvar as chaves")));
   sock.ev.on("connection.update", async (u) => {
     // Only the number's current connection counts: an old one closing (after "read the QR again") touches nothing
     if (s.sock !== sock) return;
@@ -175,7 +339,14 @@ async function start(s) {
       s.tries = (s.tries || 0) + 1;
       s.lastError = { code: code ?? 0, reason: REASONS[code] || `conexão fechada (${code ?? u.lastDisconnect?.error?.message ?? "sem código"})`, at: new Date().toISOString() };
       log.warn({ number: s.name, code, tries: s.tries, err: u.lastDisconnect?.error?.message }, "conexão com o WhatsApp fechou");
-      if (code === DisconnectReason.loggedOut) {
+      // The QR codes expired and nobody read them (code 408 before the number was ever paired): stop asking for more until
+      // someone clicks "Ler o QR code" in the CRM. The alerts already say the number needs it.
+      if (code === DisconnectReason.timedOut && !sock.authState?.creds?.me?.id) {
+        s.status = "disconnected";
+        s.qr = null;
+        s.lastError = { ...s.lastError, reason: "o QR code expirou sem ser lido: clique em Ler o QR code" };
+        post(s, { EventType: "connection", instance: { status: "disconnected" } });
+      } else if (code === DisconnectReason.loggedOut) {
         // Disconnected on the phone: the keys are no longer valid, a new QR code is needed
         s.status = "disconnected";
         s.qr = null;
@@ -522,7 +693,22 @@ export async function fromVideo(file, what) {
 }
 
 export const routes = {
-  "GET /health": async () => [200, { ok: true, numbers: sessions.size }],
+  // Public: up or not, and how full the disk is (the CRM warns the owner before it fills up)
+  "GET /health": async () => [200, { ok: true, numbers: sessions.size, disk: await diskInfo().catch(() => null) }],
+
+  // The CRM copied these files to the Drive: they leave this small disk (the CRM plays them from the Drive)
+  "POST /media/delete": async (s, body) => {
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(safeId).filter(Boolean).slice(0, 500);
+    let removed = 0;
+    for (const id of ids) {
+      const file = path.join(mediaDir(s.token), id);
+      if (!existsSync(file)) continue;
+      await rm(file, { force: true });
+      await rm(`${file}.json`, { force: true });
+      removed++;
+    }
+    return [200, { removed, disk: await diskInfo().catch(() => null) }];
+  },
 
   "POST /instance/init": async (_s, body, req) => {
     if (!same(req.headers.admintoken, ADMIN)) return [401, { error: "admintoken inválido" }];
@@ -580,7 +766,7 @@ export const routes = {
 
   "GET /debug/log": async (_s, _b, req) => {
     if (!same(req.headers.admintoken, ADMIN)) return [401, { error: "admintoken inválido" }];
-    return [200, { lines: recent.slice(-80), waVersion: waVersion?.join(".") || null }];
+    return [200, { lines: recent.slice(-80), waVersion: waVersion?.join(".") || null, disk: await diskInfo().catch(() => null) }];
   },
 
   "POST /instance/logout": async (s) => {
@@ -758,6 +944,11 @@ const server = createServer(async (req, res) => {
 });
 
 if (process.env.NODE_ENV !== "test") {
+  // Nothing that fails in the background stops the server (a stop drops every number at once)
+  process.on("unhandledRejection", (e) => log.error({ err: e?.message || String(e) }, "erro sem tratamento (servidor segue ligado)"));
+  // Space first: with a full disk the numbers' keys cannot be saved
+  await freeDisk().catch((e) => log.error({ err: e.message }, "não conseguiu olhar o disco"));
+  setInterval(() => freeDisk().catch((e) => log.error({ err: e.message }, "não conseguiu olhar o disco")), 10 * 60_000).unref();
   await load();
   server.listen(PORT, () => console.log(`WhatsApp do suporte ouvindo na porta ${PORT}${PUBLIC_URL ? ` (${PUBLIC_URL})` : ""}`));
 }

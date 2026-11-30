@@ -392,6 +392,16 @@ export async function fetchSupportMedia(n: NumberAccess, externalId: string, ran
 }
 
 /**
+ * Takes files off the WhatsApp server's disk once the CRM has their copy in the Drive (Wellington, 2026-11-30: the
+ * small disk filled up and every number disconnected). The CRM then plays them from the Drive. Gives back how many went.
+ */
+export async function deleteSupportMedia(n: NumberAccess, externalIds: string[]) {
+  if (!externalIds.length) return 0;
+  const json = await uazapi<{ removed?: number }>(n, "POST", "/media/delete", { ids: externalIds });
+  return json.removed ?? 0;
+}
+
+/**
  * Run by the scheduler every 5 minutes (2026-11-23, after 4 days with no message and nobody noticing): asks the
  * WhatsApp server how each number is, so a number that fell shows red on the screen. A connected number gets its
  * webhook pointed at the CRM again, which also heals a server that lost it.

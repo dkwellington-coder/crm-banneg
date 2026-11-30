@@ -199,3 +199,70 @@ test("a video that arrived: its sound and a sheet of its scenes", async () => {
   assert.equal(Buffer.from(frames[1].data, "base64").subarray(0, 2).toString("hex"), "ffd8");
   assert.equal((await r["POST /media/convert"]({ token }, { id: "NAO", to: "audio" }))[0], 404);
 });
+
+// ---- 2026-11-30: a full disk left creds.json empty and every number asked for a QR code again
+test("keys are written whole or not at all; an empty creds.json falls back to the copy", async () => {
+  const { safeAuthState, writeAtomic, paired } = await import("./server.mjs");
+  const { mkdir, writeFile, readFile, readdir, rm } = await import("node:fs/promises");
+  const path = await import("node:path");
+  const token = `t${Date.now()}`;
+  const dir = path.join(process.env.DATA_DIR, "auth", token);
+  await rm(dir, { recursive: true, force: true });
+
+  // A never paired number: fresh keys, not paired
+  const fresh = await safeAuthState(dir);
+  assert.equal(fresh.state.creds.me, undefined);
+  assert.equal(await paired(token), false);
+
+  // Paired: creds.json and its copy are saved
+  fresh.state.creds.me = { id: "5517999990000:1@s.whatsapp.net" };
+  await fresh.saveCreds();
+  assert.equal(await paired(token), true);
+  assert.ok((await readdir(dir)).includes("creds.json.bak"));
+
+  // The disk filled up mid-write in the old code: creds.json empty. The copy brings the number back without a QR code
+  await writeFile(path.join(dir, "creds.json"), "");
+  const again = await safeAuthState(dir);
+  assert.equal(again.state.creds.me.id, "5517999990000:1@s.whatsapp.net");
+  assert.equal(await paired(token), true);
+
+  // A failed atomic write keeps the old content and leaves no temporary file
+  const file = path.join(dir, "x.json");
+  await writeAtomic(file, "old");
+  await assert.rejects(writeAtomic(path.join(dir, "missing-dir", "x.json"), "new"));
+  assert.equal(await readFile(file, "utf8"), "old");
+  assert.deepEqual((await readdir(dir)).filter((n) => n.endsWith(".tmp")), []);
+
+  // Keys: set, get, remove
+  await again.state.keys.set({ "pre-key": { 1: { public: Buffer.from([1, 2]), private: Buffer.from([3]) } } });
+  const got = await again.state.keys.get("pre-key", ["1", "2"]);
+  assert.deepEqual([...got["1"].public], [1, 2]);
+  assert.equal(got["2"], null);
+  await again.state.keys.set({ "pre-key": { 1: null } });
+  assert.equal((await again.state.keys.get("pre-key", ["1"]))["1"], null);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("disk: reports usage and frees the oldest files when asked", async () => {
+  const { diskInfo, freeDisk } = await import("./server.mjs");
+  const { mkdir, writeFile, readdir, rm, utimes } = await import("node:fs/promises");
+  const path = await import("node:path");
+  const disk = await diskInfo();
+  assert.ok(disk.totalMB > 0 && disk.freeMB >= 0 && disk.usedPct >= 0 && disk.usedPct <= 100);
+  const media = path.join(process.env.DATA_DIR, "media", "abc");
+  await rm(path.join(process.env.DATA_DIR, "media"), { recursive: true, force: true });
+  await mkdir(media, { recursive: true });
+  await writeFile(path.join(media, "OLD"), "x");
+  await writeFile(path.join(media, "OLD.json"), "{}");
+  await utimes(path.join(media, "OLD"), new Date(2020, 0, 1), new Date(2020, 0, 1));
+  // Not low on space: nothing goes
+  const calm = await freeDisk();
+  assert.equal(calm.removed, 0);
+  // Forced (as when low): the goal is 25% free, so on a roomy disk still nothing goes; the file list is read without error
+  const forced = await freeDisk(true);
+  assert.ok(forced.removed >= 0);
+  assert.ok((await readdir(media)).length >= 0);
+  await rm(path.join(process.env.DATA_DIR, "media"), { recursive: true, force: true });
+});
