@@ -39,7 +39,7 @@ export function brandBrief(kind: DocKind) {
 - Português do Brasil, frases curtas e claras. Nunca invente valor, cobertura, taxa ou prazo: use só o que está no pedido e nos arquivos. Se faltar um dado, deixe o campo como "a confirmar".
 - Nunca prometa contemplação, aprovação de crédito ou renda. Consórcio não tem juros: tem taxa de administração.
 - No rodapé: "Banneg · Banco de Negócios · banneg.com.br" e a data de hoje. Valores e condições sujeitos à análise e à aceitação da seguradora ou da administradora.
-Entregue UM arquivo .${EXT[kind]} pronto, salvo em /mnt/user-data/outputs/ com um nome curto em português. Depois responda em uma linha o que fez.`;
+Entregue UM arquivo .${EXT[kind]} pronto, com um nome curto em português. Só sai do container o que estiver na pasta $OUTPUT_DIR (cada comando bash tem a sua): no mesmo comando que gera o arquivo final, copie-o para lá, por exemplo \`python /tmp/gera.py && cp /tmp/proposta.${EXT[kind]} "$OUTPUT_DIR/" && ls "$OUTPUT_DIR"\`. Copie só o arquivo final, não rascunhos. Depois responda em uma linha o que fez.`;
 }
 
 export type DocAttachment = { name: string; mime: string; data: Buffer };
@@ -76,6 +76,13 @@ export function outputFileIds(content: Anthropic.Beta.BetaContentBlock[]) {
   for (const block of content) if (block.type.endsWith("_tool_result")) walk((block as { content?: unknown }).content);
   return [...new Set(ids)];
 }
+
+const textOf = (blocks: Anthropic.Beta.BetaContentBlock[]) =>
+  blocks
+    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+    .map((b) => b.text)
+    .join(" ")
+    .trim();
 
 /** What the answer held, for the error when no file came back: "text×2, bash_code_execution_tool_result×5". */
 function shapeOf(blocks: Anthropic.Beta.BetaContentBlock[]) {
@@ -115,6 +122,8 @@ export async function makeDocument(opts: { kind: DocKind; title: string; brief: 
     let last: Anthropic.Beta.BetaMessage | null = null;
     let calls = 0;
     const seen: Anthropic.Beta.BetaContentBlock[] = [];
+    let note: string | undefined;
+    let nudged = false;
     const started = Date.now();
     const ids: string[] = [];
     for (let round = 0; round < MAX_ROUNDS && Date.now() - started < TIME_BUDGET_MS; round++) {
@@ -136,24 +145,18 @@ export async function makeDocument(opts: { kind: DocKind; title: string; brief: 
       containerId = last.container?.id ?? containerId;
       ids.push(...outputFileIds(last.content));
       seen.push(...last.content);
-      if (last.stop_reason !== "pause_turn") break;
-      messages.push({ role: "assistant", content: last.content });
-    }
-    const note = (last?.content ?? [])
-      .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
-      .map((b) => b.text)
-      .join(" ")
-      .trim();
-    // Files the container wrote that no result named: ask the Files API for everything in this container
-    if (containerId) {
-      try {
-        const page = await api.beta.files.list({ scope_id: containerId, limit: 50 });
-        const listed = [...page.data].sort((a, b) => a.created_at.localeCompare(b.created_at)).map((f) => f.id);
-        ids.push(...listed.filter((id) => !ids.includes(id)));
-      } catch {
-        // Only a fallback
+      if (last.stop_reason === "pause_turn") {
+        messages.push({ role: "assistant", content: last.content });
+        continue;
       }
+      note ??= textOf(last.content);
+      // Done but nothing came out: the file was saved outside $OUTPUT_DIR. One more turn in the same container to copy it.
+      if (ids.length || nudged || !containerId || last.stop_reason !== "end_turn") break;
+      nudged = true;
+      messages.push({ role: "assistant", content: last.content });
+      messages.push({ role: "user", content: `Nenhum arquivo saiu: só sai o que está em $OUTPUT_DIR. Copie agora o arquivo .${EXT[opts.kind]} final para lá num comando bash, por exemplo cp /caminho/arquivo.${EXT[opts.kind]} "$OUTPUT_DIR/" && ls "$OUTPUT_DIR". Não refaça o documento.` });
     }
+    note ??= textOf(last?.content ?? []);
     // The file of the asked kind, the last one written
     for (const id of ids.reverse()) {
       const meta = await api.files.retrieveMetadata(id);

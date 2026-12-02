@@ -14,6 +14,8 @@ process.env.SUPPORT_WA_ADMIN_TOKEN = "admin";
 // The Files API and the skills container, stubbed: a first answer pauses, the second writes the PDF
 const calls: { container?: { id?: string; skills: { skill_id: string }[] }; betas: string[]; messages: unknown[] }[] = [];
 const files = { uploaded: [] as string[], deleted: [] as string[] };
+// As in production on 2026-12-02: the PDF was saved outside $OUTPUT_DIR, so the first answer named no file
+const mock = { savedOutside: false };
 vi.mock("@anthropic-ai/sdk", async (orig) => ({
   ...(await orig<typeof import("@anthropic-ai/sdk")>()),
   default: class {
@@ -29,12 +31,13 @@ vi.mock("@anthropic-ai/sdk", async (orig) => ({
       },
     };
     beta = {
-      files: { list: async () => ({ data: [] }) },
       messages: {
         stream: (req: (typeof calls)[number]) => ({ finalMessage: async () => {
           calls.push(req);
           const usage = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
           if (calls.length === 1) return { model: "claude-opus-5-5", stop_reason: "pause_turn", container: { id: "cnt_1" }, usage, content: [] };
+          if (mock.savedOutside && calls.length === 2)
+            return { model: "claude-opus-5-5", stop_reason: "end_turn", container: { id: "cnt_1" }, usage, content: [{ type: "text", text: "Salvei em /mnt/user-data/outputs/proposta.pdf." }] };
           return {
             model: "claude-opus-5-5",
             stop_reason: "end_turn",
@@ -280,5 +283,26 @@ describe.skipIf(!dbUrl)("carteira e documentos no banco", () => {
     const usage = await db.secretaryUsage.findFirstOrThrow();
     expect(usage).toMatchObject({ person: "Wellington", role: "socio", calls: 2, input: 2000, output: 1000 });
     expect(usage.costUsd).toBeCloseTo(0.028, 3);
+  });
+
+  it("when the file was saved outside $OUTPUT_DIR, asks once in the same container to copy it out", async () => {
+    calls.length = 0;
+    mock.savedOutside = true;
+    const media: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: { body?: string }) => {
+      if (new URL(url).pathname === "/send/media") media.push(JSON.parse(init.body!));
+      return Response.json({ messageid: "M1" });
+    });
+    const { makeDocument } = await import("@/lib/secretary-docs");
+    try {
+      const out = await makeDocument({ kind: "pdf", title: "Proposta", brief: "Proposta de teste.", attachments: [], model: "claude-opus-5-5" });
+      expect(out.name).toBe("Proposta João.pdf");
+      expect(out.calls).toBe(3);
+      expect(out.note).toMatch(/Salvei/);
+      expect(calls[2].container?.id).toBe("cnt_1");
+      expect(JSON.stringify(calls[2].messages.at(-1))).toMatch(/OUTPUT_DIR/);
+    } finally {
+      mock.savedOutside = false;
+    }
   });
 });
