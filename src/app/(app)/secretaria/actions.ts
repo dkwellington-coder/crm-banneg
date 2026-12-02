@@ -15,8 +15,10 @@ import {
   secretaryQr,
   sendToSecretaryGroup,
   setSecretaryGroup,
+  setTaskStatus,
   type SecretaryMember,
 } from "@/lib/secretary";
+import { buildRepeat, firstOccurrence } from "@/lib/task-repeat";
 import { db } from "@/lib/db";
 import { disconnectSecretaryDrive, setSecretaryFolder } from "@/lib/secretary-drive";
 import { disconnectSecretaryCanva } from "@/lib/secretary-canva";
@@ -80,6 +82,7 @@ export async function saveSecretaryAction(_: SaveState, form: FormData): Promise
     confirmEmails: on("confirmEmails"),
     weekly: on("weekly"),
     daily: on("daily"),
+    teamDaily: on("teamDaily"),
     privates: on("privates"),
     active: on("active"),
   });
@@ -127,16 +130,20 @@ export async function addTaskAction(form: FormData) {
   const dueAt = parseBr(String(form.get("dueAt") ?? ""));
   const assignee = String(form.get("assignee") ?? "").trim();
   const member = memberByName(s.members, assignee);
+  // Rotina (2026-12-02): repeats from the due date's weekday or day of the month
+  const repeat = buildRepeat(String(form.get("repeat") ?? ""), { base: dueAt ?? new Date() });
+  const due = repeat ? firstOccurrence(repeat, dueAt, new Date()) : dueAt;
   await db.secretaryTask.create({
     data: {
       title,
       kind,
       assignee: member?.name ?? (assignee || null),
       assigneePhone: member?.phone ?? null,
-      dueAt,
-      remindAt: kind === "lembrete" ? dueAt : null,
-      nextNudgeAt: firstNudge({ kind, dueAt }),
+      dueAt: due,
+      remindAt: kind === "lembrete" ? due : null,
+      nextNudgeAt: firstNudge({ kind, dueAt: due }),
       createdBy: user.name,
+      repeat,
     },
   });
   revalidatePath(PATH);
@@ -145,10 +152,7 @@ export async function addTaskAction(form: FormData) {
 
 export async function setTaskStatusAction(id: string, status: "feita" | "cancelada" | "aberta") {
   const user = await owner();
-  await db.secretaryTask.update({
-    where: { id },
-    data: status === "aberta" ? { status, doneAt: null, doneBy: null } : { status, doneAt: new Date(), doneBy: user.name, nextNudgeAt: null },
-  });
+  await setTaskStatus(id, status, user.name);
   revalidatePath(PATH);
   revalidatePath("/tarefas");
 }

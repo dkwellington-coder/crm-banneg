@@ -75,7 +75,12 @@ async function Secretaria({ searchParams }: { searchParams: Promise<Search> }) {
   const canvaNotice = query.canva && CANVA_NOTICE[query.canva]?.(query.detalhe ?? "");
   const guideNotice = query.guia && GUIDE_NOTICE[query.guia]?.(query.detalhe ?? "");
   const guides = await getGuides();
-  const status = s.token ? await secretaryStatus(s).catch((e: Error) => ({ connected: false, status: "sem resposta", reason: e.message, phone: null })) : null;
+  const live = s.token ? await secretaryStatus(s).catch((e: Error) => ({ connected: false, status: "sem resposta", reason: e.message, phone: null })) : null;
+  // One slow answer from the server is not a fall (2026-12-02: the screen said "Desconectada" while she answered):
+  // the check every 5 minutes decides, unless it is old
+  const lastCheck = s.token && live && !live.connected ? await getSecretaryHealth() : null;
+  const recentOk = !!lastCheck?.ok && new Date().getTime() - Date.parse(lastCheck.checkedAt) < 15 * 60_000;
+  const status = live && !live.connected && recentOk ? { ...live, connected: true, reason: null } : live;
   const groups = status?.connected ? await secretaryGroups().catch(() => null) : null;
   // The saved group stays selectable even when the list could not be read
   const groupList = groups ? (s.group && !groups.some((g) => g.id === s.group!.id) ? [s.group, ...groups] : groups) : s.group ? [s.group] : null;
@@ -134,7 +139,7 @@ async function Secretaria({ searchParams }: { searchParams: Promise<Search> }) {
             members={s.members}
             checklist={s.checklist}
             instructions={s.instructions}
-            switches={{ active: s.active, confirmEmails: s.confirmEmails, weekly: s.weekly, daily: s.daily, privates: s.privates }}
+            switches={{ active: s.active, confirmEmails: s.confirmEmails, weekly: s.weekly, daily: s.daily, teamDaily: s.teamDaily, privates: s.privates }}
             groups={groupList}
             groupId={s.group?.id ?? ""}
             teamGroupId={s.teamGroup?.id ?? ""}

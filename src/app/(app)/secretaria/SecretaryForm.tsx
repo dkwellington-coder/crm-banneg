@@ -12,7 +12,7 @@ type Props = {
   members: SecretaryMember[];
   checklist: string;
   instructions: string;
-  switches: { active: boolean; confirmEmails: boolean; weekly: boolean; daily: boolean; privates: boolean };
+  switches: { active: boolean; confirmEmails: boolean; weekly: boolean; daily: boolean; teamDaily: boolean; privates: boolean };
   groups: { id: string; name: string }[] | null;
   groupId: string;
   teamGroupId: string;
@@ -132,6 +132,12 @@ export function SecretaryForm(p: Props) {
         <Switch name="confirmEmails" label="Mostrar e-mail antes de enviar" hint="Ela mostra o e-mail no grupo e só envia depois de um ok." on={p.switches.confirmEmails} />
         <Switch name="weekly" label="Lista da semana" hint="Toda segunda às 8h: tarefas e reuniões da semana." on={p.switches.weekly} />
         <Switch name="daily" label="Lista do dia" hint="Terça a sexta às 8h: reuniões e tarefas do dia, só quando houver." on={p.switches.daily} />
+        <Switch
+          name="teamDaily"
+          label="Lista de cada colaborador no privado"
+          hint="Dias úteis às 8h: cada colaborador recebe no WhatsApp dele as tarefas, rotinas e reuniões do dia (na segunda, da semana)."
+          on={p.switches.teamDaily}
+        />
         <Switch name="privates" label="Atender no privado" hint="Quem escrever direto para o número dela é atendido e o recado vem para o grupo." on={p.switches.privates} />
       </div>
 

@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { Bell, Check, CornerDownLeft, X } from "lucide-react";
+import { Bell, Check, CornerDownLeft, Repeat, X } from "lucide-react";
 import { requireOwnerPage } from "@/lib/access";
 import { db } from "@/lib/db";
 import { getSecretary } from "@/lib/secretary";
 import { taskGroup, type TaskGroup as Group, TASK_GROUPS as GROUPS } from "@/lib/task-groups";
+import { repeatLabel } from "@/lib/task-repeat";
 import { Card, Loading, PageHeader, Tabs, btnCls, inputCls, relTime, tabCls } from "@/components/ui";
 import { addTaskAction, setTaskStatusAction } from "../secretaria/actions";
 import type { SecretaryTask } from "@prisma/client";
@@ -18,7 +19,7 @@ type Search = { ver?: string; quem?: string };
 export default function TarefasPage({ searchParams }: { searchParams: Promise<Search> }) {
   return (
     <>
-      <PageHeader title="Tarefas" subtitle="Tudo o que a Jessica anotou e cobra, em uma lista." />
+      <PageHeader title="Tarefas" subtitle="Tudo o que a Jessica anotou e cobra, em uma lista. Rotinas voltam sozinhas depois de feitas." />
       <Suspense fallback={<Loading />}>
         <Tarefas searchParams={searchParams} />
       </Suspense>
@@ -109,6 +110,13 @@ async function Tarefas({ searchParams }: { searchParams: Promise<Search> }) {
           <input name="title" required placeholder="+ Nova tarefa" className={`${inputCls} min-w-0 flex-[2_1_14rem]`} aria-label="Nova tarefa" />
           <input name="assignee" placeholder="Quem" list="tarefas-people" defaultValue={who && who !== "-" ? who : ""} className={`${inputCls} flex-[1_1_7rem]`} aria-label="Responsável" />
           <input name="dueAt" type="datetime-local" className={`${inputCls} flex-[1_1_11rem]`} aria-label="Prazo" />
+          <select name="repeat" defaultValue="" className={`${inputCls} flex-[1_1_8rem]`} aria-label="Repetir">
+            <option value="">Não repete</option>
+            <option value="todo_dia">Todo dia</option>
+            <option value="dias_uteis">Dias úteis</option>
+            <option value="semanal">Toda semana (dia do prazo)</option>
+            <option value="mensal">Todo mês (dia do prazo)</option>
+          </select>
           <button className={btnCls}>Anotar</button>
           <datalist id="tarefas-people">
             {s.members.map((m) => (
@@ -140,11 +148,12 @@ async function Tarefas({ searchParams }: { searchParams: Promise<Search> }) {
                     <div className="min-w-0 flex-1">
                       <p className="text-sm leading-snug text-slate-800">
                         {t.kind === "retorno" && <CornerDownLeft size={13} className="mr-1 inline text-sky-600" aria-label="Retorno" />}
-                        {t.kind === "lembrete" && <Bell size={13} className="mr-1 inline text-amber-600" aria-label="Lembrete" />}
+                        {t.kind === "lembrete" && !t.repeat && <Bell size={13} className="mr-1 inline text-amber-600" aria-label="Lembrete" />}
+                        {t.repeat && <Repeat size={13} className="mr-1 inline text-violet-600" aria-label="Rotina" />}
                         {t.title}
                       </p>
                       <p className="text-xs text-slate-500">
-                        {[t.assignee, t.dueAt && when(t.dueAt, g), t.nudges > 0 && `cobrada ${t.nudges}x`].filter(Boolean).join(" · ") || "sem prazo"}
+                        {[t.assignee, t.dueAt && when(t.dueAt, g), t.repeat && `rotina: ${repeatLabel(t.repeat)}`, t.nudges > 0 && `cobrada ${t.nudges}x`].filter(Boolean).join(" · ") || "sem prazo"}
                       </p>
                     </div>
                     <form action={setTaskStatusAction.bind(null, t.id, "cancelada")}>

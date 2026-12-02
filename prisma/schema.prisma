@@ -597,6 +597,8 @@ model SecretaryTask {
   chatId        String?
   doneAt        DateTime?
   doneBy        String?
+  // Rotina (2026-12-02): "diaria", "uteis", "semanal:1,3", "mensal:15" (lib/task-repeat); one open occurrence at a time
+  repeat        String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

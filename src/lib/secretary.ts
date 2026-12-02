@@ -6,6 +6,7 @@ import { canCreateInstances, createInstance, fetchSupportMedia, instanceQr, open
 import { transcribe } from "./audio";
 import { sendEmail } from "./email";
 import { phoneVariants } from "./whatsapp";
+import { nextOccurrence, repeatLabel, rolledOccurrence } from "./task-repeat";
 
 /**
  * Secretária (Wellington, 2026-11-26): "uma secretária mesmo". An AI with her own WhatsApp chip, connected by QR code on
@@ -49,6 +50,8 @@ export type SecretarySettings = {
   // Monday 8h: the week's tasks and meetings; other business days 8h: the day's
   weekly: boolean;
   daily: boolean;
+  // Business days 8h: each collaborator gets their own tasks, routines and meetings in private (2026-12-02)
+  teamDaily: boolean;
   // Answers whoever writes to her number in private
   privates: boolean;
   // Off: she reads nothing and answers nobody (the reminders stop too)
@@ -71,6 +74,7 @@ export const DEFAULT_SECRETARY: SecretarySettings = {
   confirmEmails: true,
   weekly: true,
   daily: true,
+  teamDaily: true,
   privates: true,
   active: true,
 };
@@ -634,12 +638,16 @@ export function callsHer(s: Pick<SecretarySettings, "name" | "phone"> & { nickna
 
 export const TASK_KIND_LABEL: Record<string, string> = { tarefa: "Tarefa", retorno: "Retorno", lembrete: "Lembrete" };
 
-export function taskLine(t: Pick<SecretaryTask, "title" | "assignee" | "dueAt" | "kind">, now = new Date()) {
+export function taskLine(t: Pick<SecretaryTask, "title" | "assignee" | "dueAt" | "kind"> & { repeat?: string | null }, now = new Date(), opts: { who?: boolean } = {}) {
   const late = t.dueAt && t.dueAt < now;
+  const sameDay = t.dueAt && brClock(t.dueAt).day === brClock(now).day;
+  const showTime = t.dueAt && (brClock(t.dueAt).hour !== NUDGE_HOUR || brClock(t.dueAt).minute !== 0);
+  const when = t.dueAt && (sameDay && !late ? (showTime ? `hoje às ${t.dueAt.toLocaleTimeString("pt-BR", { timeZone: BR, hour: "2-digit", minute: "2-digit" })}` : "hoje") : whenBr(t.dueAt, !!showTime));
   return [
-    `${t.kind === "retorno" ? "↩️" : t.kind === "lembrete" ? "⏰" : "▫️"} ${t.title}`,
-    t.assignee && `· ${t.assignee}`,
-    t.dueAt && `· ${late ? "*atrasada*, era " : "até "}${whenBr(t.dueAt, brClock(t.dueAt).hour !== NUDGE_HOUR || brClock(t.dueAt).minute !== 0)}`,
+    `${t.repeat ? "🔁" : t.kind === "retorno" ? "↩️" : t.kind === "lembrete" ? "⏰" : "▫️"} ${t.title}`,
+    opts.who !== false && t.assignee && `· ${t.assignee}`,
+    t.dueAt && `· ${late ? "*atrasada*, era " : "até "}${when}`,
+    t.repeat && `(${repeatLabel(t.repeat)})`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -653,27 +661,107 @@ export function taskChat(s: SecretarySettings, task: Pick<SecretaryTask, "assign
   return roleOf(member) === "colaborador" ? `${waNumber(member!.phone)}@s.whatsapp.net` : s.group!.id;
 }
 
+// ---------- Rotinas (2026-12-02): tasks that come back ----------
+
+type RoutineTask = Pick<SecretaryTask, "id" | "title" | "details" | "kind" | "assignee" | "assigneePhone" | "dueAt" | "remindAt" | "createdBy" | "chatId" | "repeat">;
+
+/** The next occurrence's fields: same task, next due day at the same time, the reminder kept as far before it. */
+export function nextRoutineData(t: RoutineTask, now: Date) {
+  if (!t.repeat) return null;
+  const dueAt = nextOccurrence(t.repeat, t.dueAt, now);
+  if (!dueAt) return null;
+  const remindAt = t.remindAt && t.dueAt ? new Date(dueAt.getTime() - (t.dueAt.getTime() - t.remindAt.getTime())) : null;
+  return {
+    title: t.title,
+    details: t.details,
+    kind: t.kind,
+    assignee: t.assignee,
+    assigneePhone: t.assigneePhone,
+    dueAt,
+    remindAt,
+    nextNudgeAt: firstNudge({ kind: t.kind, dueAt }),
+    createdBy: t.createdBy,
+    chatId: t.chatId,
+    repeat: t.repeat,
+  };
+}
+
+/**
+ * Done, canceled or reopened, from the screen or by her. A routine marked done opens its next occurrence; canceled, the
+ * routine stops; reopened, the occurrence it had opened goes away (one open at a time).
+ */
+export async function setTaskStatus(id: string, status: "feita" | "cancelada" | "aberta", by: string | null, now = new Date()) {
+  const task = await db.secretaryTask.findUnique({ where: { id } });
+  if (!task) throw new Error("Tarefa não encontrada.");
+  const updated = await db.secretaryTask.update({
+    where: { id },
+    data:
+      status === "aberta"
+        ? { status, doneAt: null, doneBy: null, nudges: 0, nextNudgeAt: firstNudge({ kind: task.kind, dueAt: task.dueAt && task.dueAt > now ? task.dueAt : null }) }
+        : { status, doneAt: now, doneBy: by, nextNudgeAt: null },
+  });
+  let next: SecretaryTask | null = null;
+  if (task.repeat && task.status === "aberta" && status === "feita") {
+    const data = nextRoutineData(task, now);
+    if (data) next = await db.secretaryTask.create({ data });
+  }
+  if (task.repeat && status === "aberta" && task.status === "feita")
+    await db.secretaryTask.deleteMany({
+      where: { status: "aberta", repeat: task.repeat, title: task.title, assignee: task.assignee, dueAt: { gt: task.dueAt ?? now }, id: { not: id } },
+    });
+  return { task: updated, next };
+}
+
+/** Each morning: a routine occurrence nobody did moves to today (or the next day it is due), not chased as late. */
+export async function rollRoutines(now = new Date()) {
+  const open = await db.secretaryTask.findMany({ where: { status: "aberta", repeat: { not: null }, dueAt: { lt: dayStart(brClock(now).day) } }, take: 500 });
+  let moved = 0;
+  for (const t of open) {
+    const dueAt = rolledOccurrence(t.repeat!, t.dueAt, now);
+    if (!dueAt) continue;
+    const remindAt = t.remindAt && t.dueAt ? new Date(dueAt.getTime() - (t.dueAt.getTime() - t.remindAt.getTime())) : null;
+    await db.secretaryTask.update({ where: { id: t.id }, data: { dueAt, remindAt, remindedAt: null, nudges: 0, nextNudgeAt: firstNudge({ kind: t.kind, dueAt }) } });
+    moved++;
+  }
+  return moved;
+}
+
+export const routineTag = (t: Pick<SecretaryTask, "repeat">) => (t.repeat ? ` 🔁 ${repeatLabel(t.repeat)}` : "");
+
 // ---------- Every minute (cron): reminders, chasing, the week's and the day's list ----------
 
 const MORNING_HOUR = 8;
 
-/** The week's (Monday) or the day's (other business days) list: open tasks by person and the meetings ahead. */
+type ListTask = Pick<SecretaryTask, "title" | "assignee" | "dueAt" | "kind"> & { repeat?: string | null };
+
+/**
+ * The week's (Monday) or the day's (other business days) list in the partners' group: open tasks by person and the
+ * meetings ahead. The team's routines show as a count per person (each one gets them in private); the partners' own in full.
+ */
 export function morningText(opts: {
   weekly: boolean;
   today: string;
-  tasks: Pick<SecretaryTask, "title" | "assignee" | "dueAt" | "kind">[];
+  tasks: ListTask[];
   meetings: { startsAt: Date; title: string; meet?: string | null }[];
   now: Date;
+  // People whose routines are listed one by one (the partners); everyone else's are counted
+  fullRoutines?: string[];
 }) {
   const { weekly, tasks, meetings, now } = opts;
+  const full = new Set((opts.fullRoutines ?? []).map((n) => n.trim().toLowerCase()));
   const title = weekly ? `*Bom dia! Tarefas da semana* (${whenBr(now, false)})` : `*Bom dia! O que temos hoje* (${whenBr(now, false)})`;
   const end = weekly ? dayStart(addDays(opts.today, 7)) : dayStart(addDays(opts.today, 1));
-  const relevant = weekly ? tasks : tasks.filter((t) => !t.dueAt || t.dueAt < end);
-  const dueToday = weekly ? relevant : relevant.filter((t) => t.dueAt && t.dueAt < end);
-  const groups = new Map<string, typeof relevant>();
-  for (const t of weekly ? relevant : dueToday) {
+  const todayEnd = dayStart(addDays(opts.today, 1));
+  // A routine counts only for today (on Monday's list too): the week of a daily routine is five lines of the same thing
+  const inList = (t: ListTask) => (t.repeat ? !!t.dueAt && t.dueAt < todayEnd : weekly || (!!t.dueAt && t.dueAt < end));
+  const listed = tasks.filter(inList);
+  const groups = new Map<string, { lines: ListTask[]; routines: number }>();
+  for (const t of listed) {
     const k = t.assignee?.trim() || "Sem responsável";
-    groups.set(k, [...(groups.get(k) ?? []), t]);
+    const g = groups.get(k) ?? { lines: [], routines: 0 };
+    if (t.repeat && !full.has(k.toLowerCase())) g.routines++;
+    else g.lines.push(t);
+    groups.set(k, g);
   }
   const parts = [title];
   const ahead = meetings.filter((m) => m.startsAt >= now && m.startsAt < end);
@@ -681,12 +769,50 @@ export function morningText(opts: {
     parts.push(
       [`*Reuniões${weekly ? " da semana" : " de hoje"}:*`, ...ahead.map((m) => `📅 ${whenBr(m.startsAt)} · ${m.title}${m.meet ? `\n   ${m.meet}` : ""}`)].join("\n"),
     );
-  for (const [who, list] of groups) parts.push([`*${who}:*`, ...list.map((t) => taskLine(t, now))].join("\n"));
+  for (const [who, g] of groups)
+    parts.push(
+      [`*${who}:*`, ...g.lines.map((t) => taskLine(t, now, { who: false })), g.routines && `🔁 ${g.routines} rotina${g.routines > 1 ? "s" : ""} de hoje`].filter(Boolean).join("\n"),
+    );
   if (parts.length === 1) return null;
   if (!weekly) {
-    const open = tasks.length - dueToday.length;
+    const open = tasks.filter((t) => !t.repeat).length - listed.filter((t) => !t.repeat).length;
     if (open > 0) parts.push(`Mais ${open} tarefa${open > 1 ? "s" : ""} em aberto para os próximos dias.`);
   }
+  return parts.join("\n\n");
+}
+
+/**
+ * Each collaborator's own list, in private (Wellington, 2026-12-02: "secretária dos colaboradores ... rotinas e
+ * diárias"): what is late, today's tasks and routines, their meetings, and (on Monday) the rest of the week.
+ */
+export function memberMorningText(opts: {
+  name: string;
+  weekly: boolean;
+  today: string;
+  tasks: ListTask[];
+  meetings: { startsAt: Date; title: string; meet?: string | null }[];
+  now: Date;
+}) {
+  const { weekly, tasks, meetings, now, today } = opts;
+  const todayEnd = dayStart(addDays(today, 1));
+  const weekEnd = dayStart(addDays(today, 7));
+  const late = tasks.filter((t) => !t.repeat && t.dueAt && t.dueAt < now && brClock(t.dueAt).day < today);
+  const todays = tasks.filter((t) => t.dueAt && t.dueAt < todayEnd && !late.includes(t));
+  const routines = todays.filter((t) => t.repeat);
+  const plain = todays.filter((t) => !t.repeat);
+  const week = weekly ? tasks.filter((t) => !t.repeat && t.dueAt && t.dueAt >= todayEnd && t.dueAt < weekEnd) : [];
+  const undated = tasks.filter((t) => !t.dueAt && !t.repeat);
+  const first = opts.name.trim().split(/\s+/)[0];
+  const parts = [`*Bom dia, ${first}!* ${weekly ? "Sua semana" : "Seu dia"} (${whenBr(now, false)})`];
+  const mine = meetings.filter((m) => m.startsAt >= now && m.startsAt < (weekly ? weekEnd : todayEnd));
+  if (mine.length) parts.push([`*Reuniões:*`, ...mine.map((m) => `📅 ${whenBr(m.startsAt)} · ${m.title}${m.meet ? `\n   ${m.meet}` : ""}`)].join("\n"));
+  if (late.length) parts.push([`*Atrasadas:*`, ...late.map((t) => taskLine(t, now, { who: false }))].join("\n"));
+  if (plain.length) parts.push([`*Para hoje:*`, ...plain.map((t) => taskLine(t, now, { who: false }))].join("\n"));
+  if (routines.length) parts.push([`*Rotinas de hoje:*`, ...routines.map((t) => taskLine({ ...t, repeat: null, kind: "tarefa" }, now, { who: false }).replace(/^▫️/, "🔁"))].join("\n"));
+  if (week.length) parts.push([`*No resto da semana:*`, ...week.map((t) => taskLine(t, now, { who: false }))].join("\n"));
+  if (parts.length === 1) return null;
+  if (undated.length) parts.push(`E mais ${undated.length} sem prazo. Peça "minhas tarefas" para ver tudo.`);
+  parts.push("Quando terminar algo, é só me falar que eu dou baixa. ✅");
   return parts.join("\n\n");
 }
 
@@ -735,14 +861,46 @@ export async function runSecretaryCron(now = new Date()) {
   const { day, hour, weekday } = brClock(now);
   const business = weekday >= 1 && weekday <= 5;
   const weekly = weekday === 1 && s.weekly;
+  // Routines nobody did yesterday move to today before any list goes out
+  if (hour >= 5 && (await onceADay("secretaria_rotinas", day))) done.push(`rotinas movidas: ${await rollRoutines(now)}`);
   if (business && hour >= MORNING_HOUR && hour < 12 && (weekly || s.daily) && (await onceADay("secretaria_morning", day))) {
-    const tasks = await db.secretaryTask.findMany({ where: { status: "aberta", kind: { not: "lembrete" } }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }], take: 60 });
+    const tasks = await db.secretaryTask.findMany({ where: { status: "aberta", kind: { not: "lembrete" } }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }], take: 300 });
     const meetings = await upcomingMeetings(now, dayStart(addDays(day, weekly ? 7 : 1)));
-    const text = morningText({ weekly, today: day, tasks, meetings, now });
+    const partners = s.members.filter((m) => roleOf(m) === "socio").map((m) => m.name);
+    const text = morningText({ weekly, today: day, tasks, meetings, now, fullRoutines: partners });
     if (text) await sendToSecretaryGroup(text).then(() => done.push("lista da manhã"), (e: Error) => done.push(`lista da manhã falhou: ${e.message}`));
   }
+  if (business && hour >= MORNING_HOUR && hour < 12 && s.teamDaily && (await onceADay("secretaria_morning_equipe", day))) done.push(...(await sendTeamMornings(s, now)));
   if (now.getMinutes() % 5 === 3) done.push(await checkSecretaryNumber(s, now));
   return done.length ? done : null;
+}
+
+/** Each collaborator's list in private; one failing does not stop the others. */
+export async function sendTeamMornings(s: SecretarySettings, now: Date) {
+  const crew = s.members.filter((m) => roleOf(m) === "colaborador" && onlyDigits(m.phone).length >= 10);
+  if (!crew.length) return [];
+  const { day, weekday } = brClock(now);
+  const weekly = weekday === 1;
+  const tasks = await db.secretaryTask.findMany({ where: { status: "aberta", kind: { not: "lembrete" } }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }], take: 500 });
+  const meetings = await upcomingMeetings(now, dayStart(addDays(day, weekly ? 7 : 1)));
+  const out: string[] = [];
+  for (const m of crew) {
+    const name = m.name.trim().toLowerCase();
+    const first = name.split(/\s+/)[0];
+    const mine = tasks.filter((t) => (memberByPhone(s.members, t.assigneePhone) ?? memberByName(s.members, t.assignee)) === m);
+    // Their own meetings are on Wellington's agenda titled "Camila · Reunião com a Porto"
+    const theirs = meetings.filter((x) => {
+      const owner = x.title.split(" · ")[0]?.trim().toLowerCase();
+      return x.title.includes(" · ") && (owner === name || owner === first);
+    });
+    const text = memberMorningText({ name: m.name, weekly, today: day, tasks: mine, meetings: theirs, now });
+    if (!text) continue;
+    await secretarySend(`${waNumber(m.phone)}@s.whatsapp.net`, text, s).then(
+      () => out.push(`lista de ${m.name}`),
+      (e: Error) => out.push(`lista de ${m.name} falhou: ${e.message}`),
+    );
+  }
+  return out;
 }
 
 // ---------- Her number fell ----------

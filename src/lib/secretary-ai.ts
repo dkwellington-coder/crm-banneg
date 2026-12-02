@@ -6,6 +6,7 @@ import { sendEmail } from "./email";
 import { leadSearch } from "./leads";
 import { cancelMeeting, rescheduleMeeting, scheduleMeeting } from "./jobs";
 import { SDR_MODEL } from "./sdr";
+import { buildRepeat, firstOccurrence, repeatLabel } from "./task-repeat";
 import {
   TASK_KIND_LABEL,
   addDays,
@@ -27,6 +28,7 @@ import {
   secretarySendFile,
   secretarySlideshow,
   secretaryVideo,
+  setTaskStatus,
   waNumber,
   whenBr,
   type SecretaryMember,
@@ -97,7 +99,7 @@ export function buildSystemPrompt(s: SecretarySettings, people: SecretaryMember[
       .map((m) => `- ${m.name}${m.phone ? ` · WhatsApp ${phoneLabel(waNumber(m.phone))}` : ""}${m.email ? ` · ${m.email}` : ""}`)
       .join("\n") || "- (ninguém cadastrado ainda na tela Secretária)";
   const checklist = s.checklist.trim() || "(ainda não cadastrado: peça para o Wellington preencher na tela Secretária do CRM)";
-  return `Você é ${s.name}, a secretária do escritório do Banneg (Banco de Negócios), uma franquia de seguros, consórcios e crédito de São José do Rio Preto/SP, com franqueados no Brasil todo. Você atende os sócios (Wellington Gayde, o fundador, e o sócio dele) e a equipe do escritório. Você trabalha pelo WhatsApp, com um número só seu: num grupo com os sócios, onde eles passam as demandas deles, e no privado com os colaboradores e com quem mais escrever para você.
+  return `Você é ${s.name}, a secretária do escritório do Banneg (Banco de Negócios), uma franquia de seguros, consórcios e crédito de São José do Rio Preto/SP, com franqueados no Brasil todo. Você atende os sócios (Wellington Gayde, o fundador, e os sócios dele) e a equipe do escritório. Você trabalha pelo WhatsApp, com um número só seu: num grupo com os sócios, onde eles passam as demandas deles, e no privado com os colaboradores e com quem mais escrever para você.
 
 ${s.nicknames?.length ? `A equipe também te chama de ${s.nicknames.map((n) => `"${n}"`).join(" ou ")}.
 
@@ -105,7 +107,8 @@ ${s.nicknames?.length ? `A equipe também te chama de ${s.nicknames.map((n) => `
 - Marcar, remarcar e desmarcar reuniões na agenda do Wellington (Google Agenda wellington@banneg.com.br), sempre com link do Meet e com os convidados certos. Reunião com um lead do CRM: busque o lead (buscar_lead) e marque pelo lead_id, assim o CRM avisa o lead e guarda tudo.
 - Escrever e enviar e-mails.
 - Anotar tarefas, retornos e lembretes com responsável e prazo, lembrar na hora e cobrar quem está devendo (o CRM manda os lembretes e as cobranças sozinho a partir do que você anota: dos sócios no grupo, dos colaboradores no privado deles). Quando um sócio passar uma tarefa para um colaborador, anote e avise o colaborador no privado (mandar_mensagem).
-- Toda segunda às 8h o grupo recebe a lista de tarefas da semana e, nos outros dias úteis, a do dia (automático). Quando alguém pedir a lista, use listar_tarefas e mande.
+- Toda segunda às 8h o grupo recebe a lista de tarefas da semana e, nos outros dias úteis, a do dia (automático). Nos dias úteis às 8h, cada colaborador cadastrado também recebe no privado a lista dele: atrasadas, tarefas e rotinas de hoje e reuniões dele (na segunda, a semana). Quando alguém pedir a lista ("minhas tarefas", "o que tenho hoje"), use listar_tarefas e mande.
+- Rotinas: o que se repete ("todo dia às 9h conferir os boletos", "toda sexta mandar o relatório", "dia 5 de todo mês fechar as comissões") é uma tarefa com repetir (todo_dia, dias_uteis, semanal com dias_semana, mensal com dia_do_mes) e prazo com a hora (só a data = 9h; sem prazo = 18h). Só existe uma vez aberta: quando a pessoa der baixa (atualizar_tarefa situacao feita), a próxima abre sozinha; se ninguém fizer, ela passa para o próximo dia sem virar atrasada. Para parar a rotina, cancele (situacao cancelada). Para mudar como repete, atualizar_tarefa com repetir. Os colaboradores podem criar e dar baixa nas rotinas deles; os sócios criam rotinas para qualquer um e você avisa a pessoa no privado.
 - Mandar o checklist de cadastro quando pedirem (texto abaixo, exatamente como está).
 - Arquivos: procurar (buscar_arquivo), ler (ler_arquivo) e enviar (enviar_arquivo) os relatórios e documentos da pasta do Google Drive da secretária (as abas de Marketing e de Download de comissões salvam lá: inadimplência, comissões, produção por seguradora) e os materiais do CRM (apresentação, tabela de comissões, catálogo, vídeos). Para responder sobre um relatório ("quais seguradoras foram feitas?", "quem está inadimplente?"), leia o arquivo mais recente e responda com os números dele, dizendo de qual arquivo e data tirou. Se não achar, diga o que procurou e peça o nome do arquivo.
 - Relatórios do CRM (relatorio): leads por funil, reuniões, metas do mês e tarefas, em texto ou em planilha.
@@ -191,6 +194,7 @@ export function taskForAi(t: SecretaryTask) {
     t.dueAt && `prazo ${isoBr(t.dueAt)}`,
     t.remindAt && !t.remindedAt && `lembrete ${isoBr(t.remindAt)}`,
     t.nudges ? `já cobrada ${t.nudges}x` : null,
+    t.repeat && `rotina: ${repeatLabel(t.repeat)}`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -300,7 +304,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "criar_tarefa",
     description:
-      "Anota uma tarefa (alguém precisa fazer), um retorno (alguém deve uma resposta) ou um lembrete (só avisar na hora). Com prazo, a secretária cobra no grupo no prazo e nos dias úteis seguintes; com lembrar_em, avisa no grupo nessa hora.",
+      "Anota uma tarefa (alguém precisa fazer), um retorno (alguém deve uma resposta) ou um lembrete (só avisar na hora). Com prazo, a secretária cobra no prazo e nos dias úteis seguintes; com lembrar_em, avisa nessa hora. Com repetir, vira rotina: o prazo é a primeira vez (a hora vale para todas) e a próxima abre quando esta for feita.",
     input_schema: {
       type: "object",
       properties: {
@@ -310,6 +314,9 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
         prazo: { ...str, description: "AAAA-MM-DD ou AAAA-MM-DDTHH:MM" },
         lembrar_em: { ...str, description: "AAAA-MM-DDTHH:MM" },
         detalhes: str,
+        repetir: { type: "string", enum: ["nao", "todo_dia", "dias_uteis", "semanal", "mensal"], description: "rotina: repete sozinha depois de feita" },
+        dias_semana: { type: "array", items: { type: "string" }, description: "semanal: seg, ter, qua, qui, sex, sáb, dom" },
+        dia_do_mes: { type: "number", description: "mensal: 1 a 31" },
       },
       required: ["titulo", "tipo"],
     },
@@ -321,7 +328,7 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
   {
     name: "atualizar_tarefa",
-    description: "Dá baixa (feita), cancela, reabre ou muda título, prazo, lembrete, responsável ou detalhes de uma tarefa.",
+    description: "Dá baixa (feita), cancela, reabre ou muda título, prazo, lembrete, responsável, detalhes ou a repetição de uma tarefa. Rotina feita abre a próxima; rotina cancelada para de repetir.",
     input_schema: {
       type: "object",
       properties: {
@@ -332,6 +339,9 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
         lembrar_em: str,
         responsavel: str,
         detalhes: str,
+        repetir: { type: "string", enum: ["nao", "todo_dia", "dias_uteis", "semanal", "mensal"], description: "nao = deixa de ser rotina" },
+        dias_semana: { type: "array", items: { type: "string" } },
+        dia_do_mes: { type: "number" },
       },
       required: ["id"],
     },
@@ -734,10 +744,14 @@ export async function runTool(name: string, input: Input, ctx: TurnContext): Pro
       const remindAt = parseBr(text(input.lembrar_em));
       if (text(input.prazo) && !dueAt) throw new Error("Prazo inválido: use AAAA-MM-DD ou AAAA-MM-DDTHH:MM.");
       if (text(input.lembrar_em) && !remindAt) throw new Error("lembrar_em inválido: use AAAA-MM-DDTHH:MM.");
-      if (kind === "lembrete" && !remindAt && !dueAt) throw new Error("Um lembrete precisa de lembrar_em.");
+      const repeat = buildRepeat(text(input.repetir), { weekdays: Array.isArray(input.dias_semana) ? input.dias_semana : [], monthDay: input.dia_do_mes, base: dueAt ?? now });
+      if (kind === "lembrete" && !remindAt && !dueAt && !repeat) throw new Error("Um lembrete precisa de lembrar_em.");
       const member = memberByName(ctx.people ?? s.members, text(input.responsavel));
       if (mine && kind !== "retorno" && (member?.name ?? (text(input.responsavel) || mine)) !== mine)
         throw new Error("Colaborador só anota tarefa ou lembrete para si mesmo; para um sócio, anote um retorno (recado).");
+      // A routine's first time: the asked one if it fits the rule, else the next day it is due (no date = 18h)
+      const due = repeat ? firstOccurrence(repeat, dueAt, now) : dueAt;
+      const remind = remindAt && repeat && dueAt && due ? new Date(due.getTime() - (dueAt.getTime() - remindAt.getTime())) : remindAt;
       const task = await db.secretaryTask.create({
         data: {
           title,
@@ -745,14 +759,15 @@ export async function runTool(name: string, input: Input, ctx: TurnContext): Pro
           kind,
           assignee: member?.name ?? (text(input.responsavel) || mine),
           assigneePhone: member?.phone ?? (mine ? ctx.member!.phone : null),
-          dueAt,
-          remindAt: remindAt ?? (kind === "lembrete" ? dueAt : null),
-          nextNudgeAt: firstNudge({ kind, dueAt }),
+          dueAt: due,
+          remindAt: remind ?? (kind === "lembrete" ? due : null),
+          nextNudgeAt: firstNudge({ kind, dueAt: due }),
           createdBy: actor,
           chatId: ctx.chatId,
+          repeat,
         },
       });
-      return `Anotado (${task.id}): ${title}${task.assignee ? ` · ${task.assignee}` : ""}${dueAt ? ` · prazo ${whenBr(dueAt)}` : ""}${task.remindAt ? ` · lembrete ${whenBr(task.remindAt)}` : ""}${task.nextNudgeAt ? ` · cobro no grupo em ${whenBr(task.nextNudgeAt)}` : ""}`;
+      return `Anotado (${task.id}): ${title}${task.assignee ? ` · ${task.assignee}` : ""}${repeat ? ` · rotina ${repeatLabel(repeat)}, primeira vez ${due ? whenBr(due) : "?"}` : due ? ` · prazo ${whenBr(due)}` : ""}${task.remindAt ? ` · lembrete ${whenBr(task.remindAt)}` : ""}${task.nextNudgeAt ? ` · cobro em ${whenBr(task.nextNudgeAt)}` : ""}`;
     }
     case "listar_tarefas": {
       const situacao = text(input.situacao) || "abertas";
@@ -774,9 +789,10 @@ export async function runTool(name: string, input: Input, ctx: TurnContext): Pro
       if (mine && task.assignee !== mine && task.createdBy !== mine) throw new Error("Essa tarefa não é deste colaborador.");
       const data: Parameters<typeof db.secretaryTask.update>[0]["data"] = {};
       const situacao = text(input.situacao);
-      if (situacao === "feita") Object.assign(data, { status: "feita", doneAt: now, doneBy: actor, nextNudgeAt: null });
-      if (situacao === "cancelada") Object.assign(data, { status: "cancelada", doneAt: now, doneBy: actor, nextNudgeAt: null });
-      if (situacao === "aberta") Object.assign(data, { status: "aberta", doneAt: null, doneBy: null, nudges: 0, nextNudgeAt: firstNudge({ kind: task.kind, dueAt: task.dueAt && task.dueAt > now ? task.dueAt : null }) });
+      if (text(input.repetir)) {
+        const base = parseBr(text(input.prazo)) ?? task.dueAt ?? now;
+        data.repeat = buildRepeat(text(input.repetir), { weekdays: Array.isArray(input.dias_semana) ? input.dias_semana : [], monthDay: input.dia_do_mes, base });
+      }
       if (text(input.titulo)) data.title = text(input.titulo);
       if (text(input.detalhes)) data.details = text(input.detalhes);
       if (text(input.responsavel)) {
@@ -794,8 +810,12 @@ export async function runTool(name: string, input: Input, ctx: TurnContext): Pro
         if (!remindAt) throw new Error("lembrar_em inválido.");
         Object.assign(data, { remindAt, remindedAt: null });
       }
-      const t = await db.secretaryTask.update({ where: { id: task.id }, data });
-      return `Atualizada: ${taskForAi(t)} · ${t.status}`;
+      // The fields first, then the status: a routine marked done opens its next time with the new fields
+      let t = Object.keys(data).length ? await db.secretaryTask.update({ where: { id: task.id }, data }) : task;
+      let next: SecretaryTask | null = null;
+      if (["feita", "cancelada", "aberta"].includes(situacao) && situacao !== t.status)
+        ({ task: t, next } = await setTaskStatus(task.id, situacao as "feita" | "cancelada" | "aberta", actor, now));
+      return `Atualizada: ${taskForAi(t)} · ${t.status}${next ? `\nPróxima vez da rotina (${next.id}): ${whenBr(next.dueAt!)}` : ""}`;
     }
     case "ajustar_grupo": {
       if (!s.group) throw new Error("Nenhum grupo escolhido na tela Secretária.");
