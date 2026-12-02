@@ -105,15 +105,18 @@ export async function makeDocument(opts: { kind: DocKind; title: string; brief: 
     const started = Date.now();
     const ids: string[] = [];
     for (let round = 0; round < MAX_ROUNDS && Date.now() - started < TIME_BUDGET_MS; round++) {
-      last = await api.beta.messages.create({
-        model: opts.model,
-        max_tokens: 32000,
-        betas: ["code-execution-2025-08-25", "skills-2025-10-02"],
-        system: brandBrief(opts.kind),
-        container: { ...(containerId ? { id: containerId } : {}), skills: [{ type: "anthropic", skill_id: SKILL[opts.kind], version: "latest" }] },
-        tools: [{ type: "code_execution_20250825", name: "code_execution" }],
-        messages,
-      });
+      // Streamed: the SDK refuses a plain call with this many output tokens (it could pass 10 minutes)
+      last = await api.beta.messages
+        .stream({
+          model: opts.model,
+          max_tokens: 32000,
+          betas: ["code-execution-2025-08-25", "skills-2025-10-02"],
+          system: brandBrief(opts.kind),
+          container: { ...(containerId ? { id: containerId } : {}), skills: [{ type: "anthropic", skill_id: SKILL[opts.kind], version: "latest" }] },
+          tools: [{ type: "code_execution_20250825", name: "code_execution" }],
+          messages,
+        })
+        .finalMessage();
       calls++;
       usage = addUsage(usage, last.usage);
       model = last.model || model;

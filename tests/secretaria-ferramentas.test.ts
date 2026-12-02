@@ -30,7 +30,7 @@ vi.mock("@anthropic-ai/sdk", async (orig) => ({
     };
     beta = {
       messages: {
-        create: async (req: (typeof calls)[number]) => {
+        stream: (req: (typeof calls)[number]) => ({ finalMessage: async () => {
           calls.push(req);
           const usage = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
           if (calls.length === 1) return { model: "claude-opus-5-5", stop_reason: "pause_turn", container: { id: "cnt_1" }, usage, content: [] };
@@ -44,7 +44,7 @@ vi.mock("@anthropic-ai/sdk", async (orig) => ({
               { type: "text", text: "Fiz a proposta em PDF." },
             ],
           };
-        },
+        } }),
       },
     };
   },
