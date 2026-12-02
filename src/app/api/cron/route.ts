@@ -13,7 +13,8 @@ import { pullEmailLeads } from "@/lib/email-leads";
 import { getAiHealth } from "@/lib/ai-health";
 import { sendTeamAgendaIfDue } from "@/lib/team-alert";
 import { checkUazapi } from "@/lib/uazapi-health";
-import { copySupportMedia } from "@/lib/support-drive";
+import { copySupportMedia, purgeCopiedMedia } from "@/lib/support-drive";
+import { checkGatewayDisk } from "@/lib/gateway-disk";
 import { checkSupportNumbers } from "@/lib/support";
 import { runSecretaryCron } from "@/lib/secretary";
 
@@ -113,5 +114,13 @@ export async function GET(request: Request) {
   // Suporte: the files of the support numbers get their copy in the Google Drive (a few each minute)
   const drive = await copySupportMedia(30_000).catch((e: Error) => ({ error: e.message }));
   if (!("skipped" in drive) && !("copied" in drive && drive.copied === 0)) meta.supportDrive = drive;
+  // ...and the ones already in the Drive leave the WhatsApp server's small disk (2026-11-30: it filled up, every number fell)
+  const purged = await purgeCopiedMedia().catch((e: Error) => ({ error: e.message }));
+  if (purged) meta.supportPurge = purged;
+  // The WhatsApp server's disk: the owner is warned by e-mail before it fills up
+  if (minute % 5 === 3) {
+    const disk = await checkGatewayDisk().catch((e: Error) => ({ error: e.message }));
+    if (disk) meta.gatewayDisk = disk;
+  }
   return Response.json({ ran: results.length, results, batches, ...(agenda && { agenda }), ...(uazapi && { uazapi }), ...meta });
 }

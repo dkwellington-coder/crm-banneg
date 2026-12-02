@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { accessTokenFrom, googleCodeToLink, type GoogleLink } from "./google";
-import { fetchSupportMedia } from "./support";
+import { deleteSupportMedia, fetchSupportMedia } from "./support";
 
 /**
  * Suporte (Wellington, 2026-11-19, "não podemos perder"): every file a support number sends or receives stays on the
@@ -138,7 +138,10 @@ async function copyOne(token: string, link: DriveLink, id: string) {
     });
     if (res.status === 200 || res.status === 201) {
       const json = (await res.json()) as { id: string };
-      return db.supportMessage.update({ where: { id }, data: { driveFileId: json.id, driveError: null } });
+      const saved = await db.supportMessage.update({ where: { id }, data: { driveFileId: json.id, driveError: null } });
+      // In the Drive now: it leaves the WhatsApp server's small disk (2026-11-30, the full disk dropped every number)
+      await deleteSupportMedia(number, [m.externalId!]).catch(() => {});
+      return saved;
     }
     if (res.status !== 308) throw new Error(`Google Drive respondeu ${res.status} no envio.`);
     offset = end + 1;
@@ -177,4 +180,48 @@ export async function copySupportMedia(budgetMs = 40_000) {
     }
   }
   return { copied, pending: pending.length };
+}
+
+const PURGE = "suporte_purge";
+
+/**
+ * The files copied to the Drive before 2026-11-30 were still on the WhatsApp server's disk, which filled up and
+ * dropped every number. Run every minute: takes them off, a few hundred at a time, oldest first, remembering where it
+ * stopped. The CRM plays them from the Drive.
+ */
+export async function purgeCopiedMedia(take = 300) {
+  const row = await db.setting.findUnique({ where: { key: PURGE } });
+  const cursor = (row?.value as { after?: string; id?: string } | undefined) ?? {};
+  const after = cursor.after ? new Date(cursor.after) : new Date(0);
+  const list = await db.supportMessage.findMany({
+    where: {
+      driveFileId: { not: null },
+      externalId: { not: null },
+      OR: [{ createdAt: { gt: after } }, { createdAt: after, id: { gt: cursor.id ?? "" } }],
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take,
+    select: { id: true, createdAt: true, externalId: true, chat: { select: { number: { select: { id: true, server: true, token: true } } } } },
+  });
+  if (!list.length) return null;
+  const byNumber = new Map<string, { n: { server: string | null; token: string }; ids: string[] }>();
+  for (const m of list) {
+    const n = m.chat.number;
+    const entry = byNumber.get(n.id) ?? { n, ids: [] };
+    entry.ids.push(m.externalId!);
+    byNumber.set(n.id, entry);
+  }
+  let removed = 0;
+  for (const { n, ids } of byNumber.values()) {
+    // The server is down: try the same files again next minute
+    try {
+      removed += await deleteSupportMedia(n, ids);
+    } catch (e) {
+      return { error: (e as Error).message, removed };
+    }
+  }
+  const last = list[list.length - 1];
+  const value = { after: last.createdAt.toISOString(), id: last.id, at: new Date().toISOString() };
+  await db.setting.upsert({ where: { key: PURGE }, create: { key: PURGE, value }, update: { value } });
+  return { checked: list.length, removed };
 }
