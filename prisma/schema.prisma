@@ -84,6 +84,7 @@ model Session {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
+  @@index([userId])
 }
 
 model Pipeline {
@@ -142,6 +143,7 @@ model AutomationRule {
   active          Boolean  @default(true)
   position        Int      @default(0)
   createdAt       DateTime @default(now())
+  @@index([stageId])
 }
 
 model Goal {
@@ -221,6 +223,10 @@ model Lead {
 
   @@index([stageId])
   @@index([status])
+  @@index([pipelineId])
+  @@index([createdAt])
+  @@index([ownerId])
+  @@index([sdrId])
 }
 
 model Message {
@@ -244,6 +250,7 @@ model Message {
   createdAt  DateTime      @default(now())
 
   @@index([leadId, createdAt])
+  @@index([channel, leadId, createdAt])
 }
 
 // The file of an audio message, kept apart so loading a conversation never loads the audio
@@ -278,6 +285,9 @@ model Task {
   dueAt     DateTime
   doneAt    DateTime?
   createdAt DateTime  @default(now())
+  @@index([doneAt, dueAt])
+  @@index([leadId])
+  @@index([userId])
 }
 
 model Meeting {
@@ -296,6 +306,8 @@ model Meeting {
   notesAt         DateTime?
   notesBy         String?
   createdAt       DateTime @default(now())
+  @@index([leadId])
+  @@index([startsAt])
 }
 
 // Durable queue: every automation, follow-up, email and AI turn runs through here, with retries and a log.
@@ -316,6 +328,7 @@ model Job {
   finishedAt  DateTime?
 
   @@index([status, runAt])
+  @@index([leadId, type, status])
 }
 
 model EmailTemplate {

@@ -8,6 +8,10 @@ import type { Alert, TeamAlerts } from "@/lib/alerts";
 import { markAlertSeenAction } from "@/app/actions";
 
 const POLL_MS = 15_000;
+// With every tab of the CRM in the background nobody is looking: the browser notification can wait a little more
+const HIDDEN_POLL_MS = 30_000;
+// What the last tab to ask got: three open tabs make one call, not three
+const SHARED = "crm_alerts_last";
 const SOUND_PREF = "crm_alerts_sound";
 // Keys already announced by any open tab, so three open tabs ring once
 const RANG = "crm_alerts_rang";
@@ -133,11 +137,17 @@ export function useTeamAlerts(onChange?: () => void) {
     [dismiss, router],
   );
 
-  const poll = useCallback(async () => {
+  const poll = useCallback(async (force = false) => {
     try {
-      const res = await fetch("/api/alerts", { cache: "no-store" });
-      if (!res.ok) return;
-      const next = (await res.json()) as TeamAlerts;
+      const shared = storage((s) => JSON.parse(s.getItem(SHARED) ?? "null") as { at: number; data: TeamAlerts } | null, null);
+      let next: TeamAlerts;
+      if (!force && shared && Date.now() - shared.at < POLL_MS - 3_000) next = shared.data;
+      else {
+        const res = await fetch("/api/alerts", { cache: "no-store" });
+        if (!res.ok) return;
+        next = (await res.json()) as TeamAlerts;
+        storage((s) => s.setItem(SHARED, JSON.stringify({ at: Date.now(), data: next })), undefined);
+      }
       setData(next);
       const fresh = known.current ? next.items.filter((i) => !known.current!.has(i.key)) : [];
       known.current = new Set(next.items.map((i) => i.key));
@@ -151,13 +161,17 @@ export function useTeamAlerts(onChange?: () => void) {
   }, [announce]);
 
   useEffect(() => {
-    const first = setTimeout(poll, 0);
-    const timer = setInterval(poll, POLL_MS);
-    const onVisible = () => document.visibilityState === "visible" && void poll();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const round = async () => {
+      await poll();
+      clearTimeout(timer);
+      timer = setTimeout(round, document.hidden ? HIDDEN_POLL_MS : POLL_MS);
+    };
+    timer = setTimeout(round, 0);
+    const onVisible = () => document.visibilityState === "visible" && void round();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      clearTimeout(first);
-      clearInterval(timer);
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [poll]);
@@ -181,7 +195,7 @@ export function useTeamAlerts(onChange?: () => void) {
     async (a: Alert) => {
       dismiss(a.key);
       await markAlertSeenAction(a.leadId);
-      await poll();
+      await poll(true);
       changed.current?.();
     },
     [dismiss, poll],
