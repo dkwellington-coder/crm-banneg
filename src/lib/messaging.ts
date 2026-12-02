@@ -213,9 +213,21 @@ export async function afterUndelivered(leadId: string, lastError: string, code: 
   });
   const denied = failed.filter((m) => isUndelivered(m.errorCode, lead.phone));
   if (!denied.length) return;
-  await enqueue("whatsapp.undelivered_emails", { leadId, dedupeKey: `undelivered_emails:${leadId}` });
+  // Each step happens once per lead. A finished job frees its dedupe key, and inside the 24-hour window the retry
+  // goes as plain text (no template on the message): 2026-12-01/02 a number without WhatsApp got the utility retry
+  // and the e-mails job again every minute for a day (1.333 failed messages) until this looked at the jobs already run
+  const earlier = await db.job.findMany({
+    where: { leadId, type: { in: ["whatsapp.undelivered_emails", "whatsapp.other_category"] } },
+    select: { type: true, payload: true },
+  });
+  if (!earlier.some((j) => j.type === "whatsapp.undelivered_emails"))
+    await enqueue("whatsapp.undelivered_emails", { leadId, dedupeKey: `undelivered_emails:${leadId}` });
   const names = denied.flatMap((m) => (m.template ? [m.template] : []));
   const tried = new Set((await db.whatsAppTemplate.findMany({ where: { name: { in: names } }, select: { category: true } })).map((t) => t.category));
+  for (const j of earlier) {
+    const category = (j.payload as { category?: string } | null)?.category;
+    if (j.type === "whatsapp.other_category" && category) tried.add(category);
+  }
   const next = UNDELIVERED_CATEGORIES.find((c) => !tried.has(c));
   if (next) {
     await enqueue("whatsapp.other_category", { leadId, payload: { category: next }, dedupeKey: `other_category:${leadId}:${next}`, maxAttempts: 2 });

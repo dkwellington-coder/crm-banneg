@@ -170,4 +170,21 @@ describe.skipIf(!dbUrl)("resend after an account block", () => {
     await messaging.afterUndelivered(paola.id, "held", 131049);
     expect(await db.job.count({ where: { leadId: paola.id, type: "whatsapp.other_category" } })).toBe(1);
   });
+
+  it("a number without WhatsApp gets each retry once, not every minute (2026-12-01/02: 1.333 failed messages in a day)", async () => {
+    const lucas = await lead("Lucas", "11955550004");
+    await out(lucas.id, "Oi!", hoursAgo(1), { errorCode: 131026, error: "Message undeliverable" });
+    await messaging.afterUndelivered(lucas.id, "Message undeliverable", 131026);
+    const flow = { leadId: lucas.id, type: { in: ["whatsapp.other_category", "whatsapp.undelivered_emails"] } };
+    expect(await db.job.count({ where: flow })).toBe(2);
+    // Both ran (a finished job frees its dedupe key) and the retry went as plain text inside the window: no template
+    await db.job.updateMany({ where: flow, data: { status: "DONE", finishedAt: new Date(), dedupeKey: null } });
+    await out(lucas.id, "Uma dúvida que quase todo mundo tem...", new Date(), { errorCode: 131026, error: "Message undeliverable" });
+    await messaging.afterUndelivered(lucas.id, "Message undeliverable", 131026);
+    // No third job: the other category was already tried, so the lead goes on to the next one (or to "Erro no WhatsApp")
+    const again = await db.job.findMany({ where: flow });
+    expect(again.filter((j) => j.type === "whatsapp.undelivered_emails")).toHaveLength(1);
+    const categories = again.filter((j) => j.type === "whatsapp.other_category").map((j) => (j.payload as { category: string }).category);
+    expect(new Set(categories).size).toBe(categories.length);
+  });
 });
