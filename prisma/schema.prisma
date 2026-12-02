@@ -577,6 +577,26 @@ model SecretaryMessage {
   @@index([handledAt])
 }
 
+/// One request she answered (2026-12-02): who asked and what the AI cost, for the per-person meter and the limits
+model SecretaryUsage {
+  id         String   @id @default(cuid())
+  at         DateTime @default(now())
+  chatId     String
+  person     String?
+  phone      String?
+  role       String?
+  model      String
+  calls      Int      @default(1)
+  input      Int      @default(0)
+  output     Int      @default(0)
+  cacheRead  Int      @default(0)
+  cacheWrite Int      @default(0)
+  costUsd    Float    @default(0)
+
+  @@index([at])
+  @@index([phone, at])
+}
+
 model SecretaryTask {
   id            String    @id @default(cuid())
   title         String

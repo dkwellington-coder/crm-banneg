@@ -7,6 +7,7 @@ import { leadSearch } from "./leads";
 import { cancelMeeting, rescheduleMeeting, scheduleMeeting } from "./jobs";
 import { SDR_MODEL } from "./sdr";
 import { buildRepeat, firstOccurrence, repeatLabel } from "./task-repeat";
+import { NO_USAGE, addUsage, costUsd, type Usage } from "./ai-cost";
 import {
   TASK_KIND_LABEL,
   addDays,
@@ -1018,6 +1019,8 @@ export async function think(system: string, userTurn: string | Anthropic.Beta.Be
   client ??= new Anthropic();
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: userTurn }];
   const did: string[] = [];
+  // What the turn spent, for the meter (the model that answered: the fallback may serve)
+  const spent = { usage: NO_USAGE, model: SECRETARY_MODEL, calls: 0 };
   for (let step = 0; step < MAX_STEPS; step++) {
     const response = await client.beta.messages.create({
       model: SECRETARY_MODEL,
@@ -1029,6 +1032,9 @@ export async function think(system: string, userTurn: string | Anthropic.Beta.Be
       messages,
       output_config: { effort: "medium" },
     });
+    spent.usage = addUsage(spent.usage, response.usage);
+    spent.model = response.model || spent.model;
+    spent.calls++;
     if (response.stop_reason === "refusal") throw new Error("A IA recusou responder esta conversa.");
     messages.push({ role: "assistant", content: response.content });
     const calls = response.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
@@ -1038,7 +1044,7 @@ export async function think(system: string, userTurn: string | Anthropic.Beta.Be
         .map((b) => b.text)
         .join("\n")
         .trim();
-      return { reply: reply === SILENT || reply.includes(SILENT) ? "" : reply, did };
+      return { reply: reply === SILENT || reply.includes(SILENT) ? "" : reply, did, spent };
     }
     const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
     for (const call of calls) {
@@ -1054,7 +1060,7 @@ export async function think(system: string, userTurn: string | Anthropic.Beta.Be
     }
     messages.push({ role: "user", content: results });
   }
-  return { reply: "Fiz parte do pedido, mas ele ficou longo demais para mim de uma vez. Pode me dizer o que falta?", did };
+  return { reply: "Fiz parte do pedido, mas ele ficou longo demais para mim de uma vez. Pode me dizer o que falta?", did, spent };
 }
 
 /** The pictures in the new messages, for her to see right away (up to 4, each up to 5 MB). */
@@ -1071,6 +1077,26 @@ async function freshPictures(fresh: SecretaryMessage[], s: SecretarySettings) {
     }
   }
   return out;
+}
+
+/** One request answered: who asked (the member, or the contact's phone) and what it cost. */
+async function recordUsage(ctx: TurnContext, spent: { usage: Usage; model: string; calls: number }) {
+  if (!spent.calls) return;
+  await db.secretaryUsage.create({
+    data: {
+      chatId: ctx.chatId,
+      person: ctx.member?.name ?? ctx.contact.name ?? null,
+      phone: ctx.member?.phone ?? ctx.contact.phone ?? null,
+      role: roleOf(ctx.member) ?? "fora",
+      model: spent.model,
+      calls: spent.calls,
+      input: spent.usage.input,
+      output: spent.usage.output,
+      cacheRead: spent.usage.cacheRead,
+      cacheWrite: spent.usage.cacheWrite,
+      costUsd: costUsd(spent.model, spent.usage),
+    },
+  });
 }
 
 // An audio she is still waiting for holds the turn at most this long
@@ -1121,7 +1147,8 @@ export async function runSecretaryTurn(chatId: string, now = new Date()) {
   try {
     const turn = buildUserTurn({ ctx, history: history.reverse(), fresh, tasks, drafts });
     const pictures = await freshPictures(fresh, s);
-    const { reply, did } = await think(buildSystemPrompt(s, people, knowledge, guides.map((g) => g.nome)), pictures.length ? [{ type: "text", text: turn }, ...pictures] : turn, ctx);
+    const { reply, did, spent } = await think(buildSystemPrompt(s, people, knowledge, guides.map((g) => g.nome)), pictures.length ? [{ type: "text", text: turn }, ...pictures] : turn, ctx);
+    await recordUsage(ctx, spent).catch((e: Error) => console.error("Secretária: uso não registrado", e.message));
     if (reply) await secretarySend(chatId, reply, s);
     return [reply ? `Respondeu: ${reply.slice(0, 160)}` : "Ficou em silêncio.", ...did].join(" | ").slice(0, 1500);
   } catch (e) {
