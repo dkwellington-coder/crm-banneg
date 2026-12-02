@@ -264,6 +264,13 @@ export function parsePayload(p: SupportPayload, now = new Date()): ParsedEvent {
   };
 }
 
+async function isSecretaryPhone(phone: string) {
+  const row = await db.setting.findUnique({ where: { key: "secretaria" }, select: { value: true } });
+  const own = digits((row?.value as { phone?: string } | null)?.phone);
+  const p = digits(phone);
+  return own.length >= 10 && p.length >= 10 && (own.endsWith(p.slice(-8)) && p.endsWith(own.slice(-8)));
+}
+
 /** Uazapi's post for this number: keeps the message and moves the chat's queue. */
 export async function receiveSupport(key: string, payload: SupportPayload) {
   const number = await db.supportNumber.findUnique({ where: { webhookKey: key }, include: { attendants: { where: { active: true } } } });
@@ -288,6 +295,9 @@ export async function receiveSupport(key: string, payload: SupportPayload) {
     });
     return { ok: true as const };
   }
+  // The secretary's number (her list at 8h, her answers to the attendant) is the office, not a client: kept out of the
+  // inbox and the response times (2026-12-02)
+  if (event.phone && (await isSecretaryPhone(event.phone))) return { ok: true as const, ignored: "secretária" };
   const chat = await db.supportChat.upsert({
     where: { numberId_waChatId: { numberId: number.id, waChatId: event.waChatId } },
     create: { numberId: number.id, waChatId: event.waChatId, phone: event.phone, name: event.name, lastMessageAt: event.at },

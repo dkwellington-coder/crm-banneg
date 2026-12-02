@@ -200,6 +200,15 @@ describe.skipIf(!dbUrl)("receiving and answering", () => {
     // Wrong token or unknown address: refused
     expect(await support.receiveSupport("k1", { EventType: "messages", token: "outro", message: { chatid: "x@s.whatsapp.net", text: "x" } })).toMatchObject({ ok: false, status: 401 });
     expect(await support.receiveSupport("nada", { EventType: "messages" })).toMatchObject({ ok: false, status: 404 });
+
+    // The secretary's number (her 8h list to the attendant) is the office, not a client: kept out of the inbox
+    await db.setting.upsert({ where: { key: "secretaria" }, create: { key: "secretaria", value: { phone: "5517976027768" } }, update: { value: { phone: "5517976027768" } } });
+    const chats = await db.supportChat.count();
+    expect(
+      await support.receiveSupport("k1", { EventType: "messages", token: "tok-1", message: { chatid: "5517976027768@s.whatsapp.net", messageid: "j1", text: "Bom dia, Ana! Seu dia..." } }),
+    ).toMatchObject({ ok: true, ignored: "secretária" });
+    expect(await db.supportChat.count()).toBe(chats);
+    await db.setting.delete({ where: { key: "secretaria" } });
   });
 
   it("an answer from the CRM goes out by the chat's number with the name of who sent it", async () => {
