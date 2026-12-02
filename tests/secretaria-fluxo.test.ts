@@ -62,7 +62,7 @@ describe.skipIf(!dbUrl)("the secretary in the partners' group", () => {
     sent.length = 0;
     script.length = 0;
     seen.length = 0;
-    await db.$executeRawUnsafe('TRUNCATE "User","Setting","Job","SecretaryMessage","SecretaryTask","SecretaryEmail" CASCADE');
+    await db.$executeRawUnsafe('TRUNCATE "User","Setting","Job","SecretaryMessage","SecretaryTask","SecretaryEmail","SecretaryUsage" CASCADE');
     await db.user.create({ data: { name: "Wellington", email: "wellington@banneg.com.br", role: "OWNER", passwordHash: "x" } });
     const { sealToken } = await import("@/lib/support");
     await sec.saveSecretary({
@@ -115,6 +115,8 @@ describe.skipIf(!dbUrl)("the secretary in the partners' group", () => {
     expect(sent[0]).toEqual({ number: GROUP.id, text: "Anotado! @5517991234567 manda o contrato até sexta às 15h. Eu cobro.", mentions: ["5517991234567"] });
     expect(await db.secretaryMessage.count({ where: { handledAt: null } })).toBe(0);
     expect(await db.secretaryMessage.count({ where: { fromMe: true } })).toBe(1);
+    // The meter: one request by Wellington, two calls to the AI
+    expect(await db.secretaryUsage.findFirstOrThrow()).toMatchObject({ person: "Wellington", role: "socio", calls: 2, chatId: GROUP.id });
 
     // Nothing new: no second answer
     expect(await ai.runSecretaryTurn(GROUP.id)).toBe("Nada novo.");

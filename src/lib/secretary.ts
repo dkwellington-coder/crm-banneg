@@ -871,6 +871,11 @@ export async function runSecretaryCron(now = new Date()) {
     if (text) await sendToSecretaryGroup(text).then(() => done.push("lista da manhã"), (e: Error) => done.push(`lista da manhã falhou: ${e.message}`));
   }
   if (business && hour >= MORNING_HOUR && hour < 12 && s.teamDaily && (await onceADay("secretaria_morning_equipe", day))) done.push(...(await sendTeamMornings(s, now)));
+  // Carteira: policies 30, 15 and 5 days from the end (and on the day), to whoever looks after them, with the client's message
+  if (business && hour >= MORNING_HOUR && hour < 12 && (await onceADay("secretaria_renovacoes", day))) {
+    const { sendRenewalNotices } = await import("./secretary-portfolio");
+    done.push(...(await sendRenewalNotices(s, now).catch((e: Error) => [`renovações falharam: ${e.message}`])));
+  }
   if (now.getMinutes() % 5 === 3) done.push(await checkSecretaryNumber(s, now));
   return done.length ? done : null;
 }

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { BookOpen, Bot, CheckCircle2, FolderOpen, ListTodo, Palette, MessageSquareText, Smartphone, XCircle } from "lucide-react";
+import { BookOpen, Bot, CheckCircle2, Gauge, FolderOpen, ListTodo, Palette, MessageSquareText, Smartphone, XCircle } from "lucide-react";
 import { requireOwnerPage } from "@/lib/access";
 import { db } from "@/lib/db";
 import { phoneLabel } from "@/lib/calendar";
@@ -12,6 +12,8 @@ import { SecretaryForm } from "./SecretaryForm";
 import { secretaryDrive } from "@/lib/secretary-drive";
 import { CANVA_FOLDER, canvaConnected, secretaryCanva } from "@/lib/secretary-canva";
 import { getGuides } from "@/lib/secretary-guides";
+import { usageThisMonth } from "@/lib/secretary-usage";
+import { brl } from "@/lib/ai-cost";
 import { addGuideAction, addTaskAction, disconnectCanvaAction, refreshGuidesAction, removeGuideAction, disconnectDriveAction, removeSecretaryAction, setDriveFolderAction, setTaskStatusAction } from "./actions";
 
 /**
@@ -75,6 +77,7 @@ async function Secretaria({ searchParams }: { searchParams: Promise<Search> }) {
   const canvaNotice = query.canva && CANVA_NOTICE[query.canva]?.(query.detalhe ?? "");
   const guideNotice = query.guia && GUIDE_NOTICE[query.guia]?.(query.detalhe ?? "");
   const guides = await getGuides();
+  const usage = await usageThisMonth();
   const live = s.token ? await secretaryStatus(s).catch((e: Error) => ({ connected: false, status: "sem resposta", reason: e.message, phone: null })) : null;
   // One slow answer from the server is not a fall (2026-12-02: the screen said "Desconectada" while she answered):
   // the check every 5 minutes decides, unless it is old
@@ -262,6 +265,48 @@ async function Secretaria({ searchParams }: { searchParams: Promise<Search> }) {
       </div>
 
       <div className="space-y-4">
+        <Section icon={Gauge} title="Uso da IA neste mês">
+          {usage.requests === 0 ? (
+            <p className="text-sm text-slate-500">Ainda nenhum pedido medido neste mês. Cada pedido que ela responder aparece aqui, com o custo.</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                {[
+                  { label: "Pedidos", value: String(usage.requests) },
+                  { label: "Custo até hoje", value: brl(usage.total) },
+                  { label: "No ritmo do mês", value: brl(usage.projected) },
+                ].map((k) => (
+                  <div key={k.label} className="rounded-lg bg-slate-50 px-2 py-2">
+                    <p className="text-base font-semibold text-slate-900">{k.value}</p>
+                    <p className="text-[11px] text-slate-500">{k.label}</p>
+                  </div>
+                ))}
+              </div>
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs text-slate-500">
+                  <tr>
+                    <th className="py-1 font-medium">Quem pediu</th>
+                    <th className="py-1 text-right font-medium">Pedidos</th>
+                    <th className="py-1 text-right font-medium">Custo</th>
+                    <th className="py-1 text-right font-medium">Por pedido</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {usage.people.map((p) => (
+                    <tr key={p.person}>
+                      <td className="py-1.5 text-slate-800">{p.person}</td>
+                      <td className="py-1.5 text-right tabular-nums">{p.requests}</td>
+                      <td className="py-1.5 text-right tabular-nums">{brl(p.costUsd)}</td>
+                      <td className="py-1.5 text-right tabular-nums text-slate-500">{brl(p.costUsd / p.requests)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="text-xs text-slate-500">Custo da IA em reais (dólar a {brl(1)}). Listas, lembretes e cobranças automáticas não gastam IA.</p>
+            </>
+          )}
+        </Section>
+
         <Section icon={ListTodo} title={`Tarefas em aberto (${open.length})`}>
           <Link href="/tarefas" className="-mt-2 block text-xs font-medium text-brand underline">Abrir a lista resumida</Link>
           <form action={addTaskAction} className="grid gap-2 md:grid-cols-[1.6fr_1fr_1fr_auto]">

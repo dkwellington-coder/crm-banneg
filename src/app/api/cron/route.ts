@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { runDueJobs } from "@/lib/jobs";
 import { db } from "@/lib/db";
 import { clearHealth, refreshWhatsAppNumbers, setHealth, submitTemplates, syncTemplateStatus } from "@/lib/whatsapp";
@@ -18,6 +19,9 @@ import { checkGatewayDisk } from "@/lib/gateway-disk";
 import { checkSupportNumbers } from "@/lib/support";
 import { runSecretaryCron } from "@/lib/secretary";
 
+// A document the secretary makes runs after the answer, in this same call, for up to a few minutes
+export const maxDuration = 300;
+
 // Called every minute by the server's scheduler (cron, Vercel Cron, or the worker script).
 export async function GET(request: Request) {
   if (!bearerMatches(request.headers.get("authorization"), process.env.CRON_SECRET)) {
@@ -29,6 +33,9 @@ export async function GET(request: Request) {
   await runCapi(3).catch(() => console.error("Meta CAPI: falha ao processar fila."));
   const batches = await runDailyBatches().catch((e: Error) => ({ error: e.message }));
   const results = await runDueJobs();
+  // The secretary's documents (PDF, planilha, apresentação): one per minute, after the scheduler has its answer
+  if (await db.job.count({ where: { status: "PENDING", type: "secretaria.documento", runAt: { lte: new Date() } } }))
+    after(() => runDueJobs(1, "secretaria.documento").then(() => undefined, (e: Error) => console.error("Secretária: documento falhou", e.message)));
   // The day's meetings in the team's WhatsApp group, once a day in the morning
   const agenda = await sendTeamAgendaIfDue().catch((e: Error) => ({ error: e.message }));
   // The Uazapi number behind the group: a disconnection is told to the owner right away (banner, e-mail, WhatsApp)
