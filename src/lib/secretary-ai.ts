@@ -43,6 +43,11 @@ import { getSettings, materialFileName } from "./settings";
 import { CANVA_FOLDER, canvaArt, canvaModels } from "./secretary-canva";
 import { findGuide, getGuides } from "./secretary-guides";
 import { secretaryReport, REPORT_KINDS } from "./secretary-report";
+import { DOC_KINDS, type DocJob, type DocKind } from "./secretary-docs";
+import { csvRows, dayOf, daysLeft, initialAlerted, noonBr, policiesFromRows, policyFilter, policyForAi, savePolicies, type PolicyInput } from "./secretary-portfolio";
+import { compareText, consorcioText, financiamentoText, money as moneyOf, percent } from "./secretary-sim";
+import { xlsxToText } from "./office-read";
+import { enqueue } from "./queue";
 
 /**
  * The secretary's mind: one turn per burst of messages in a chat (her group or a private chat). She reads the latest
@@ -116,6 +121,10 @@ ${s.nicknames?.length ? `A equipe também te chama de ${s.nicknames.map((n) => `
 - Google Drive: os sócios podem pedir qualquer arquivo do Drive do Wellington (buscar_arquivo procura no Drive todo); os colaboradores só enxergam a pasta da equipe. Nunca mande a um colaborador um arquivo que ele não poderia ver.
 - Imagens, vídeos e documentos que mandarem: as imagens novas já chegam para você ver junto das mensagens. Para ver uma imagem, PDF ou planilha anterior, ou entender um vídeo (você recebe a fala transcrita e 6 cenas), use ver_midia com o midia_id que aparece na conversa. Áudios já chegam transcritos (🎤). Leia prints, comprovantes, documentos e fotos e responda com o que está neles.
 - Montagens e vídeos: juntar_imagens junta 2 a 9 fotos numa montagem com a moldura do Banneg; criar_video faz um vídeo curto (até 12 cenas, alguns segundos cada, passando de uma para outra) com artes que você escreve e/ou fotos (midia_id, material do CRM ou arquivo do Drive). Os vídeos não têm música nem narração.
+- Documentos prontos (gerar_documento), no visual do Banneg: proposta em PDF para o cliente, planilha comparativa de cotações (de fotos ou PDFs das seguradoras que mandarem), apresentação curta para o cliente, documento Word. Antes, junte os dados (o que mandaram, simular, carteira, guia) e escreva no pedido tudo o que vai no documento; faltou um dado essencial (nome do cliente, valores)? Pergunte antes. Ele chega em 1 a 4 minutos: diga isso e não diga que já mandou. Comparativo: uma linha por seguradora (prêmio, franquia, coberturas, assistências, forma de pagamento) e a melhor opção destacada. Para responder rápido no chat, não precisa de documento.
+- Carteira e renovações: quando mandarem uma planilha de clientes/apólices, importe (carteira_importar) e diga quantas entraram e quantas vencem nos próximos 30 dias; apólice em foto ou PDF: leia e use carteira_adicionar. O CRM avisa o responsável no privado 30, 15 e 5 dias antes do vencimento, com uma mensagem pronta para o cliente. Quando disserem que renovaram, cancelaram ou perderam, atualize (carteira_atualizar). "Quem vence este mês?" = carteira_listar.
+- Ler documentos por foto ou PDF (CNH, CRLV, apólice, boleto, proposta, cotação): devolva os dados organizados, um por linha, exatamente como estão no documento (CNH: nome, CPF, nascimento, nº de registro, categoria, validade; CRLV: placa, RENAVAM, chassi, marca/modelo, ano fab/mod, cor, combustível, proprietário, CPF/CNPJ; apólice: segurado, seguradora, nº, ramo, vigência, item, coberturas e franquia, prêmio e parcelas; boleto: beneficiário, valor, vencimento e a linha digitável). O que não der para ler, diga que não leu; nunca complete um número. Depois ofereça o próximo passo: apólice → carteira; boleto → lembrete no vencimento (criar_tarefa); cotações → comparativo em planilha; CNH/CRLV → os dados prontos para colar na cotação. São dados pessoais: só os use na conversa de quem mandou e não repasse para outras pessoas.
+- Simulações (simular): consórcio (parcela, meia parcela, custo total) e financiamento (Price ou SAC), ou os dois lado a lado. Taxas só do pedido ou do guia de Consórcios (guia_banneg); sem a taxa, pergunte, nunca chute. Mande o número como a ferramenta devolveu, com a nota de simulação ilustrativa. Nunca prometa contemplação nem aprovação de crédito.
 - Artes e ideias de marketing: quando pedirem um post, story, convite, anúncio ou comunicado, crie com criar_arte no visual do Banneg (escreva títulos curtos e fortes, dados reais da base abaixo, nada inventado) e mande junto uma legenda pronta para o Instagram/WhatsApp. Se pedirem ideias, dê 3 a 5 ideias curtas com título e gancho. Você faz posts, quadrados e stories com texto e foto. Também pode usar os modelos do Wellington no Canva (canva_modelos, depois canva_arte): use um modelo quando pedirem \"no Canva\" ou \"no modelo\", ou quando houver um modelo do tipo pedido (convite, post de produto); senão, criar_arte. Se pedirem algo que não faz (vídeo, carrossel, logo, foto gerada por IA), diga isso em uma frase e ofereça a mesma ideia como post ou story.
 
 Como agir no grupo:
@@ -135,7 +144,7 @@ ${s.confirmEmails ? `- Primeiro rascunhe (rascunhar_email) e mostre no grupo: pa
 
 No privado (quem escreve direto para o seu número):
 - Sócio: atenda como no grupo, com tudo.
-- Colaborador: pode pedir tarefas e lembretes para ele mesmo (você cobra no prazo), recado ou retorno para um sócio (tipo retorno, responsável o sócio), e-mails para clientes e parceiros (mostre o rascunho para ele e envie quando ele aprovar), o checklist de cadastro, dados de leads do CRM, arquivos e relatórios (enviados na própria conversa).
+- Colaborador: pode pedir tarefas e lembretes para ele mesmo (você cobra no prazo), recado ou retorno para um sócio (tipo retorno, responsável o sócio), e-mails para clientes e parceiros (mostre o rascunho para ele e envie quando ele aprovar), o checklist de cadastro, dados de leads do CRM, arquivos e relatórios (enviados na própria conversa), documentos prontos, simulações, leitura de documentos e a carteira de renovações dele.
 - Reunião do próprio colaborador (com cliente, seguradora, parceiro): todas as reuniões da equipe ficam na agenda do Wellington por enquanto. Quando um colaborador pedir um link do Meet ou uma reunião dele, marque direto (marcar_reuniao com dono = o nome dele): o título começa com o nome de quem é a reunião ("Camila · Reunião com a Porto"), aparece como livre para não tomar os horários do Wellington, e ele pode remarcar ou desmarcar as reuniões dele. Mande o link do Meet na resposta.
 - Reunião com um sócio: veja os horários livres (ver_agenda), combine com o colaborador e peça o ok no grupo (mandar_mensagem para "grupo", ex.: "@Wellington, a Ana pediu reunião com você quinta às 15h sobre X. Posso marcar?"); só marque depois que um sócio aprovar no grupo, e então avise o colaborador. Colaborador não passa tarefa para os sócios nem muda as reuniões deles.
 - Outra pessoa: apresente-se como secretária do Banneg, seja cordial, entenda quem é e o que precisa (nome, assunto, melhor horário para retorno) e diga que vai passar o recado. Então mande o recado no grupo (mandar_mensagem para "grupo") e anote um retorno para o Wellington (criar_tarefa). Não marque reunião, não passe valores, condições nem dados de ninguém.
@@ -503,6 +512,107 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     },
   },
   {
+    name: "gerar_documento",
+    description:
+      "Faz um documento pronto no padrão visual do Banneg e manda no WhatsApp em 1 a 4 minutos: pdf (proposta, carta, relatório), planilha (Excel: comparativo de cotações, lista, cálculo), apresentacao (PowerPoint curto para o cliente) ou word (documento editável). Escreva em pedido tudo o que o documento precisa: para quem é, o objetivo, as seções e TODOS os dados e valores (do que mandaram, de simular, da carteira, do guia). Fotos e PDFs de cotações vão em midia_ids (ela lê cada um). Não invente valores.",
+    input_schema: {
+      type: "object",
+      properties: {
+        tipo: { type: "string", enum: DOC_KINDS },
+        titulo: { ...str, description: "ex.: Proposta seguro auto · João Silva" },
+        pedido: { ...str, description: "o que fazer, com todos os dados" },
+        midia_ids: { ...strList, description: "imagens, PDFs ou planilhas da conversa para usar (midia_id)" },
+        arquivo_ids: { ...strList, description: "arquivos do Drive para usar (arquivo_id)" },
+        para: { ...str, description: 'padrão "aqui"' },
+      },
+      required: ["tipo", "titulo", "pedido"],
+    },
+  },
+  {
+    name: "simular",
+    description:
+      "Simulação exata, feita pelo CRM: consorcio (parcela, meia parcela, total e custo), financiamento (Price ou SAC: parcelas, total e juros) ou comparar (o mesmo bem nos dois). Taxas só do pedido ou do guia de Consórcios (guia_banneg): nunca invente; se faltar a taxa, pergunte. Mande o resultado como está, com a nota de simulação ilustrativa.",
+    input_schema: {
+      type: "object",
+      properties: {
+        tipo: { type: "string", enum: ["consorcio", "financiamento", "comparar"] },
+        valor: { ...str, description: "carta de crédito (consórcio) ou valor do bem (financiamento), ex.: 80000 ou 80 mil" },
+        prazo: { type: "number", description: "meses do consórcio" },
+        taxa_adm: { type: "number", description: "taxa de administração em % do crédito, no prazo todo (ex.: 18)" },
+        fundo_reserva: { type: "number", description: "% do crédito, no prazo todo" },
+        seguro_mensal: { type: "number", description: "% do crédito ao mês" },
+        meia_parcela: { type: "boolean", description: "grupo com meia parcela até a contemplação" },
+        entrada: str,
+        juros_mes: { type: "number", description: "juros do financiamento em % ao mês" },
+        juros_ano: { type: "number", description: "ou em % ao ano" },
+        prazo_financiamento: { type: "number", description: "meses do financiamento (padrão: o mesmo prazo)" },
+        sistema: { type: "string", enum: ["price", "sac"] },
+      },
+      required: ["tipo", "valor"],
+    },
+  },
+  {
+    name: "carteira_importar",
+    description:
+      "Coloca na carteira de renovações as apólices de uma planilha (Excel ou CSV) que mandaram (midia_id) ou do Drive (arquivo_id). Acha sozinha as colunas (segurado/cliente, vencimento/fim de vigência, seguradora, ramo, apólice, placa, telefone, prêmio, responsável). A mesma apólice não entra duas vezes. Para PDF ou foto de apólice, leia e use carteira_adicionar.",
+    input_schema: { type: "object", properties: { midia_id: str, arquivo_id: str, responsavel: { ...str, description: "de quem é a carteira, se a planilha não disser; padrão: quem mandou" } } },
+  },
+  {
+    name: "carteira_adicionar",
+    description: "Coloca apólices na carteira de renovações (lidas de uma foto, PDF ou da conversa). O CRM avisa o responsável 30, 15 e 5 dias antes do vencimento, com a mensagem pronta para o cliente.",
+    input_schema: {
+      type: "object",
+      properties: {
+        apolices: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              cliente: str,
+              telefone: str,
+              email: str,
+              produto: { ...str, description: "auto, vida, residencial, empresarial, saúde, consórcio" },
+              seguradora: str,
+              numero: { ...str, description: "número da apólice ou proposta" },
+              item: { ...str, description: "placa e modelo, endereço, o que está segurado" },
+              inicio: { ...str, description: "AAAA-MM-DD" },
+              vencimento: { ...str, description: "AAAA-MM-DD (fim da vigência)" },
+              premio: { type: "number" },
+              responsavel: { ...str, description: "quem cuida; padrão: quem pediu" },
+              observacoes: str,
+            },
+            required: ["cliente", "vencimento"],
+          },
+        },
+      },
+      required: ["apolices"],
+    },
+  },
+  {
+    name: "carteira_listar",
+    description: "Lista a carteira: as que vencem nos próximos dias (padrão 30), ou por busca (cliente, placa, seguradora, número). Colaborador vê as dele.",
+    input_schema: { type: "object", properties: { dias: { type: "number" }, busca: str, situacao: { type: "string", enum: ["ativa", "cancelada", "perdida", "todas"] } } },
+  },
+  {
+    name: "carteira_atualizar",
+    description: "Atualiza uma apólice da carteira (id de carteira_listar): renovada (com o novo vencimento; sem ele, mais 1 ano), cancelada, perdida (o cliente foi para outro lugar), ou muda dados e responsável.",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: str,
+        situacao: { type: "string", enum: ["renovada", "cancelada", "perdida", "ativa"] },
+        novo_vencimento: { ...str, description: "AAAA-MM-DD" },
+        seguradora: str,
+        numero: str,
+        premio: { type: "number" },
+        telefone: str,
+        responsavel: str,
+        observacoes: str,
+      },
+      required: ["id"],
+    },
+  },
+  {
     name: "mandar_mensagem",
     description: 'Manda uma mensagem de WhatsApp do seu número: para "grupo" (o grupo da equipe) ou para um telefone (com DDD). A resposta desta conversa você escreve no final, não precisa desta ferramenta.',
     input_schema: { type: "object", properties: { para: str, texto: str }, required: ["para", "texto"] },
@@ -536,6 +646,12 @@ const ALLOWED: Record<Exclude<Level, "socio">, Set<string>> = {
     "canva_modelos",
     "canva_arte",
     "guia_banneg",
+    "gerar_documento",
+    "simular",
+    "carteira_importar",
+    "carteira_adicionar",
+    "carteira_listar",
+    "carteira_atualizar",
     "mandar_mensagem",
   ]),
 };
@@ -972,6 +1088,150 @@ export async function runTool(name: string, input: Input, ctx: TurnContext): Pro
       const where = destination(text(input.para), ctx, level);
       await secretarySendFile(where.chatId, { name: report.fileName, mime: "text/csv", data: Buffer.from(`\uFEFF${report.csv}`, "utf8") }, report.title, s);
       return `Planilha enviada ${where.label} (${report.fileName}).\n${report.text}`;
+    }
+    case "gerar_documento": {
+      const kind = text(input.tipo) as DocKind;
+      if (!DOC_KINDS.includes(kind)) throw new Error(`tipo: ${DOC_KINDS.join(", ")}.`);
+      const title = text(input.titulo).slice(0, 120) || "Documento";
+      const brief = text(input.pedido);
+      if (brief.length < 20) throw new Error("Escreva em pedido o que o documento precisa ter, com os dados.");
+      const where = destination(text(input.para), ctx, level);
+      const mediaIds = list(input.midia_ids).slice(0, 10);
+      for (const id of mediaIds) await mediaMessage(id, ctx, level);
+      const waiting = await db.job.count({ where: { type: "secretaria.documento", status: { in: ["PENDING", "RUNNING"] }, payload: { path: ["chatId"], equals: ctx.chatId } } });
+      if (waiting >= 2) throw new Error("Já tem 2 documentos sendo feitos para esta conversa: espere chegarem.");
+      const job: DocJob = {
+        chatId: ctx.chatId,
+        to: where.chatId,
+        kind,
+        title,
+        brief: `${brief}\n\nPedido por ${actor} em ${whenBr(now)}.`,
+        mediaIds,
+        driveIds: list(input.arquivo_ids).slice(0, 5),
+        driveAll: level === "socio",
+        person: ctx.member?.name ?? ctx.contact.name ?? null,
+        phone: ctx.member?.phone ?? ctx.contact.phone ?? null,
+        role: roleOf(ctx.member) ?? (ctx.isGroup ? "socio" : "fora"),
+        model: SECRETARY_MODEL,
+      };
+      await enqueue("secretaria.documento", { payload: job, maxAttempts: 1 });
+      return `Documento "${title}" (${kind}) em produção: chega ${where.label} em 1 a 4 minutos. Diga isso à pessoa, sem prometer o que ainda não está pronto.`;
+    }
+    case "simular": {
+      const tipo = text(input.tipo);
+      const valor = moneyOf(input.valor);
+      const prazo = Number(input.prazo);
+      const consorcio = () => ({
+        carta: valor,
+        prazo,
+        taxaAdm: percent(input.taxa_adm),
+        fundoReserva: input.fundo_reserva === undefined ? undefined : percent(input.fundo_reserva),
+        seguroMensal: input.seguro_mensal === undefined ? undefined : percent(input.seguro_mensal),
+        meiaParcela: input.meia_parcela === true,
+      });
+      const financiamento = () => {
+        const anual = percent(input.juros_ano);
+        const mes = input.juros_mes !== undefined ? percent(input.juros_mes) : Number.isFinite(anual) ? (Math.pow(1 + anual / 100, 1 / 12) - 1) * 100 : NaN;
+        return {
+          valor,
+          entrada: input.entrada ? moneyOf(input.entrada) : 0,
+          taxaMensal: mes,
+          prazo: Number(input.prazo_financiamento) || prazo,
+          sistema: text(input.sistema) === "sac" ? ("sac" as const) : ("price" as const),
+        };
+      };
+      if (!Number.isFinite(valor) || valor <= 0) throw new Error("Valor inválido: ex.: 80000 ou 80 mil.");
+      if (tipo === "consorcio") return consorcioText(consorcio());
+      if (tipo === "financiamento") return financiamentoText(financiamento());
+      if (tipo === "comparar") return compareText(consorcio(), financiamento());
+      throw new Error("tipo: consorcio, financiamento ou comparar.");
+    }
+    case "carteira_importar": {
+      let file: { name: string; mime: string; data: Buffer };
+      if (text(input.midia_id)) {
+        const msg = await mediaMessage(text(input.midia_id), ctx, level);
+        const got = await secretaryMedia(msg.externalId!, s);
+        file = { name: msg.body.replace(/^\[[^\]]*\]\s*/, ""), ...got };
+      } else if (text(input.arquivo_id)) {
+        const got = await driveFileToSend(text(input.arquivo_id), { all: level === "socio" });
+        file = { name: got.name, mime: got.mime, data: got.data! };
+      } else throw new Error("Informe midia_id (planilha da conversa) ou arquivo_id (do Drive).");
+      const isXlsx = /spreadsheetml|excel/.test(file.mime) || /\.xlsx$/i.test(file.name);
+      const isCsv = /csv|text\/plain/.test(file.mime) || /\.csv$/i.test(file.name);
+      if (!isXlsx && !isCsv) throw new Error("Não é planilha (Excel ou CSV). Para PDF ou foto, leia com ver_midia e use carteira_adicionar.");
+      const sheets = isXlsx ? xlsxToText(file.data, 5000).split(/^## Planilha .*$/m).filter((p) => p.trim()) : [file.data.toString("utf8").replace(/^\uFEFF/, "")];
+      const found = sheets.map((t) => policiesFromRows(csvRows(t.trim()))).find((r) => r.items.length);
+      if (!found) return "Não achei as colunas de cliente e de vencimento nessa planilha. Veja o arquivo (ver_midia) e use carteira_adicionar, ou peça uma planilha com essas colunas.";
+      const owner = text(input.responsavel) ? memberByName(s.members, text(input.responsavel)) : level === "colaborador" ? ctx.member : null;
+      const r = await savePolicies(found.items, { members: s.members, owner, by: actor, now });
+      const cols = Object.entries(found.columns).map(([f, title]) => `${title} → ${f}`).join(", ");
+      return `Carteira: ${r.added} novas, ${r.updated} atualizadas${r.skipped.length ? `, ${r.skipped.length} ignoradas (${r.skipped.slice(0, 5).join("; ")})` : ""}. Colunas usadas: ${cols}.${owner ? ` Responsável: ${owner.name}.` : ""}`;
+    }
+    case "carteira_adicionar": {
+      const items = (Array.isArray(input.apolices) ? (input.apolices as Input[]) : []).map(
+        (a): PolicyInput => ({
+          client: text(a.cliente),
+          phone: text(a.telefone),
+          email: text(a.email),
+          product: text(a.produto),
+          insurer: text(a.seguradora),
+          number: text(a.numero),
+          item: text(a.item),
+          startsAt: text(a.inicio),
+          endsAt: text(a.vencimento),
+          premiumValue: typeof a.premio === "number" && a.premio > 0 ? a.premio : undefined,
+          owner: text(a.responsavel) || (level === "colaborador" ? ctx.member!.name : ""),
+          notes: text(a.observacoes),
+        }),
+      );
+      if (!items.length) throw new Error("Informe as apólices.");
+      const r = await savePolicies(items, { members: s.members, owner: level === "colaborador" ? ctx.member : null, by: actor, now });
+      return `Carteira: ${r.added} novas, ${r.updated} atualizadas${r.skipped.length ? `, ignoradas: ${r.skipped.join("; ")}` : ""}. Os avisos de renovação saem 30, 15 e 5 dias antes.`;
+    }
+    case "carteira_listar": {
+      const q = text(input.busca);
+      const sit = text(input.situacao) || "ativa";
+      const days = Number(input.dias) || 30;
+      const rows = await db.secretaryPolicy.findMany({
+        where: {
+          AND: [
+            policyFilter(ctx.member, level === "socio"),
+            sit === "todas" ? {} : { status: sit },
+            q
+              ? { OR: ["client", "insurer", "number", "item", "phone", "owner"].map((f) => ({ [f]: { contains: q, mode: "insensitive" as const } })) }
+              : { endsAt: { lte: noonBr(addDays(brClock(now).day, days)), gte: noonBr(addDays(brClock(now).day, -7)) } },
+          ],
+        },
+        orderBy: { endsAt: "asc" },
+        take: 60,
+      });
+      const total = await db.secretaryPolicy.count({ where: { AND: [policyFilter(ctx.member, level === "socio"), { status: "ativa" }] } });
+      if (!rows.length) return `${q ? `Nada com "${q}"` : `Nenhuma apólice vencendo nos próximos ${days} dias`} (carteira com ${total} ativas).`;
+      return `${rows.map((p) => policyForAi(p, now)).join("\n")}\n(carteira com ${total} ativas)`;
+    }
+    case "carteira_atualizar": {
+      const p = await db.secretaryPolicy.findFirst({ where: { AND: [{ id: text(input.id) }, policyFilter(ctx.member, level === "socio")] } });
+      if (!p) throw new Error("Apólice não encontrada (use o id de carteira_listar).");
+      const sit = text(input.situacao);
+      const data: Record<string, unknown> = {};
+      if (text(input.seguradora)) data.insurer = text(input.seguradora);
+      if (text(input.numero)) data.number = text(input.numero);
+      if (typeof input.premio === "number" && input.premio > 0) data.premium = input.premio;
+      if (text(input.telefone)) data.phone = text(input.telefone).replace(/\D/g, "");
+      if (text(input.observacoes)) data.notes = text(input.observacoes);
+      if (text(input.responsavel)) {
+        const m = memberByName(s.members, text(input.responsavel));
+        data.owner = m?.name ?? text(input.responsavel);
+        data.ownerPhone = m?.phone || null;
+      }
+      const newEnd = dayOf(text(input.novo_vencimento));
+      if (text(input.novo_vencimento) && !newEnd) throw new Error("novo_vencimento inválido: use AAAA-MM-DD.");
+      if (sit === "renovada" || newEnd) {
+        const end = newEnd ? noonBr(newEnd) : new Date(Date.UTC(p.endsAt.getUTCFullYear() + 1, p.endsAt.getUTCMonth(), p.endsAt.getUTCDate(), 15));
+        Object.assign(data, { status: "ativa", endsAt: end, alerted: initialAlerted(daysLeft(end, now)), renewedAt: now });
+      } else if (sit) data.status = sit;
+      const saved = await db.secretaryPolicy.update({ where: { id: p.id }, data });
+      return `Atualizada: ${policyForAi(saved, now)}`;
     }
     case "mandar_mensagem": {
       const to = text(input.para);

@@ -1,13 +1,14 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { Bell, Check, CornerDownLeft, Repeat, X } from "lucide-react";
+import { Bell, CalendarClock, Check, CornerDownLeft, Repeat, X } from "lucide-react";
 import { requireOwnerPage } from "@/lib/access";
 import { db } from "@/lib/db";
 import { getSecretary } from "@/lib/secretary";
 import { taskGroup, type TaskGroup as Group, TASK_GROUPS as GROUPS } from "@/lib/task-groups";
 import { repeatLabel } from "@/lib/task-repeat";
 import { Card, Loading, PageHeader, Tabs, btnCls, inputCls, relTime, tabCls } from "@/components/ui";
-import { addTaskAction, setTaskStatusAction } from "../secretaria/actions";
+import { addTaskAction, setPolicyStatusAction, setTaskStatusAction } from "../secretaria/actions";
+import { PRODUCT_LABEL, daysLeft } from "@/lib/secretary-portfolio";
 import type { SecretaryTask } from "@prisma/client";
 
 /**
@@ -54,10 +55,14 @@ async function Tarefas({ searchParams }: { searchParams: Promise<Search> }) {
   const q = await searchParams;
   const view: View = VIEWS.some((v) => v.key === q.ver) ? (q.ver as View) : "todas";
   const who = q.quem ?? "";
-  const [open, done, s] = await Promise.all([
+  const today = new Date().getTime();
+  const soon = new Date(today + 31 * 86_400_000);
+  const [open, done, s, renewals, portfolio] = await Promise.all([
     db.secretaryTask.findMany({ where: { status: "aberta" }, orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }], take: 300 }),
     db.secretaryTask.findMany({ where: { status: "feita" }, orderBy: { doneAt: "desc" }, take: 10 }),
     getSecretary(),
+    db.secretaryPolicy.findMany({ where: { status: "ativa", endsAt: { lte: soon, gte: new Date(today - 8 * 86_400_000) } }, orderBy: { endsAt: "asc" }, take: 100 }),
+    db.secretaryPolicy.count({ where: { status: "ativa" } }),
   ]);
   const now = new Date();
   const people = [...new Set(open.map((t) => t.assignee).filter((a): a is string => !!a))].sort((a, b) => a.localeCompare(b, "pt-BR"));
@@ -168,6 +173,59 @@ async function Tarefas({ searchParams }: { searchParams: Promise<Search> }) {
           ))
         )}
       </Card>
+
+      {portfolio > 0 && (
+        <Card className="p-0!">
+          <h2 className="flex items-center gap-2 border-b border-slate-100 px-4 py-3 text-sm font-semibold text-slate-700">
+            <CalendarClock size={16} className="text-brand" /> Renovações nos próximos 30 dias
+            <span className="ml-auto text-xs font-normal text-slate-500">
+              {renewals.length} de {portfolio} na carteira
+            </span>
+          </h2>
+          {renewals.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-slate-500">Nenhuma apólice vencendo. A Jessica avisa 30, 15 e 5 dias antes.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {renewals.map((p) => {
+                const left = daysLeft(p.endsAt, now);
+                return (
+                  <li key={p.id} className="flex items-start gap-3 px-4 py-2.5">
+                    <span
+                      className={`mt-0.5 w-14 shrink-0 rounded-md px-1.5 py-0.5 text-center text-[11px] font-semibold ${left < 0 ? "bg-red-100 text-red-700" : left <= 5 ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}
+                    >
+                      {left < 0 ? "vencida" : left === 0 ? "hoje" : `${left} dias`}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm leading-snug text-slate-800">{p.client}</p>
+                      <p className="text-xs text-slate-500">
+                        {[
+                          p.product === "outro" ? null : p.product === "consorcio" ? "Consórcio" : `Seguro ${PRODUCT_LABEL[p.product]}`,
+                          p.insurer,
+                          p.item,
+                          p.endsAt.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }),
+                          p.owner ?? "sem responsável",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                    <form action={setPolicyStatusAction.bind(null, p.id, "renovada")}>
+                      <button title="Renovada por mais 1 ano" className="rounded-md border border-emerald-300 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50">
+                        Renovada
+                      </button>
+                    </form>
+                    <form action={setPolicyStatusAction.bind(null, p.id, "perdida")}>
+                      <button title="Cliente não renovou com a gente" aria-label={`Perdida: ${p.client}`} className="p-1 text-slate-300 transition hover:text-red-600">
+                        <X size={14} />
+                      </button>
+                    </form>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+      )}
 
       {done.length > 0 && (
         <details className="text-sm">

@@ -84,6 +84,11 @@ const handlers: Record<string, Handler> = {
     const { runSecretaryTurn } = await import("./secretary-ai");
     return runSecretaryTurn(String((job.payload as { chatId?: string }).chatId ?? ""));
   },
+  // A document she makes with the Claude skills (PDF, planilha, apresentação, Word): minutes of work, its own run
+  async "secretaria.documento"(job) {
+    const { runDocumentJob } = await import("./secretary-docs");
+    return runDocumentJob(job.payload as unknown as import("./secretary-docs").DocJob);
+  },
 
   async "sdr.first_contact"(_job, l) {
     const lead = needLead(l);
@@ -817,7 +822,8 @@ export async function runDueJobs(limit = 20, only?: string) {
     ? await db.job.findMany({ where: { status: "PENDING", type: only, runAt: { lte: now } }, orderBy: { runAt: "asc" }, take: limit })
     : [
         ...(await db.job.findMany({
-          where: { status: "PENDING", type: { notIn: ["meta.capi", PORTAL_JOB] }, runAt: { lte: now } },
+          // Documents take minutes: they run on their own after the scheduler answers (api/cron), never holding the replies
+          where: { status: "PENDING", type: { notIn: ["meta.capi", PORTAL_JOB, "secretaria.documento"] }, runAt: { lte: now } },
           orderBy: { runAt: "asc" },
           take: limit,
         })),

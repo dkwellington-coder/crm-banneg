@@ -23,6 +23,7 @@ import { db } from "@/lib/db";
 import { disconnectSecretaryDrive, setSecretaryFolder } from "@/lib/secretary-drive";
 import { disconnectSecretaryCanva } from "@/lib/secretary-canva";
 import { addGuide, refreshGuides, removeGuide } from "@/lib/secretary-guides";
+import { daysLeft, initialAlerted } from "@/lib/secretary-portfolio";
 
 // The secretary is Wellington's own: only the owner sets her up
 async function owner() {
@@ -216,4 +217,19 @@ export async function removeGuideAction(docId: string) {
   await owner();
   await removeGuide(docId);
   revalidatePath(PATH);
+}
+
+// ---------- Carteira e renovações ----------
+
+/** Renewed for one more year (the new end is the old one plus a year), or closed as canceled / lost. */
+export async function setPolicyStatusAction(id: string, status: "renovada" | "cancelada" | "perdida") {
+  await owner();
+  const p = await db.secretaryPolicy.findUnique({ where: { id } });
+  if (!p) return;
+  const now = new Date();
+  if (status === "renovada") {
+    const endsAt = new Date(Date.UTC(p.endsAt.getUTCFullYear() + 1, p.endsAt.getUTCMonth(), p.endsAt.getUTCDate(), 15));
+    await db.secretaryPolicy.update({ where: { id }, data: { endsAt, alerted: initialAlerted(daysLeft(endsAt, now)), renewedAt: now, status: "ativa" } });
+  } else await db.secretaryPolicy.update({ where: { id }, data: { status } });
+  revalidatePath("/tarefas");
 }

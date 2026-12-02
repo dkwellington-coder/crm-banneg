@@ -14,7 +14,8 @@ export type JobType =
   | "whatsapp.resend"
   | "portal.status"
   | "portal.email"
-  | "secretaria.turn";
+  | "secretaria.turn"
+  | "secretaria.documento";
 
 /**
  * Schedules work. A dedupeKey makes the call idempotent: scheduling the same step twice
