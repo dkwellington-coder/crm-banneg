@@ -29,6 +29,7 @@ vi.mock("@anthropic-ai/sdk", async (orig) => ({
       },
     };
     beta = {
+      files: { list: async () => ({ data: [] }) },
       messages: {
         stream: (req: (typeof calls)[number]) => ({ finalMessage: async () => {
           calls.push(req);
@@ -51,6 +52,18 @@ vi.mock("@anthropic-ai/sdk", async (orig) => ({
 }));
 
 vi.mock("next/server", async (original) => ({ ...(await original<typeof import("next/server")>()), connection: async () => {}, after() {} }));
+
+describe("arquivos do container", () => {
+  it("finds file ids in any tool result, once each", async () => {
+    const { outputFileIds } = await import("@/lib/secretary-docs");
+    const blocks = [
+      { type: "text", text: "file_id: f_txt" },
+      { type: "bash_code_execution_tool_result", content: { type: "bash_code_execution_result", content: [{ type: "bash_code_execution_output", file_id: "f_1" }] } },
+      { type: "text_editor_code_execution_tool_result", content: { type: "x", files: [{ file_id: "f_2" }, { file_id: "f_1" }] } },
+    ];
+    expect(outputFileIds(blocks as never)).toEqual(["f_1", "f_2"]);
+  });
+});
 
 describe("simulações", () => {
   it("reads money the way people write it", () => {

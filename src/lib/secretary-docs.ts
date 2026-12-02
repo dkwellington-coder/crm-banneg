@@ -61,15 +61,27 @@ async function logos(): Promise<DocAttachment[]> {
 }
 
 /** The file ids the code execution produced (the newest last). */
+/** Every file id the tool results carry (bash outputs, and any other result shape that names a file). */
 export function outputFileIds(content: Anthropic.Beta.BetaContentBlock[]) {
   const ids: string[] = [];
-  for (const block of content) {
-    if (block.type !== "bash_code_execution_tool_result") continue;
-    const inner = block.content;
-    if (inner.type !== "bash_code_execution_result") continue;
-    for (const out of inner.content) if (out.file_id) ids.push(out.file_id);
-  }
-  return ids;
+  const walk = (v: unknown) => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        if (k === "file_id" && typeof x === "string") ids.push(x);
+        else walk(x);
+      }
+    }
+  };
+  for (const block of content) if (block.type.endsWith("_tool_result")) walk((block as { content?: unknown }).content);
+  return [...new Set(ids)];
+}
+
+/** What the answer held, for the error when no file came back: "text×2, bash_code_execution_tool_result×5". */
+function shapeOf(blocks: Anthropic.Beta.BetaContentBlock[]) {
+  const n = new Map<string, number>();
+  for (const b of blocks) n.set(b.type, (n.get(b.type) ?? 0) + 1);
+  return [...n].map(([t, c]) => `${t}×${c}`).join(", ");
 }
 
 export async function makeDocument(opts: { kind: DocKind; title: string; brief: string; attachments: DocAttachment[]; model: string }): Promise<DocResult> {
@@ -102,6 +114,7 @@ export async function makeDocument(opts: { kind: DocKind; title: string; brief: 
     let containerId: string | null = null;
     let last: Anthropic.Beta.BetaMessage | null = null;
     let calls = 0;
+    const seen: Anthropic.Beta.BetaContentBlock[] = [];
     const started = Date.now();
     const ids: string[] = [];
     for (let round = 0; round < MAX_ROUNDS && Date.now() - started < TIME_BUDGET_MS; round++) {
@@ -122,6 +135,7 @@ export async function makeDocument(opts: { kind: DocKind; title: string; brief: 
       model = last.model || model;
       containerId = last.container?.id ?? containerId;
       ids.push(...outputFileIds(last.content));
+      seen.push(...last.content);
       if (last.stop_reason !== "pause_turn") break;
       messages.push({ role: "assistant", content: last.content });
     }
@@ -130,6 +144,16 @@ export async function makeDocument(opts: { kind: DocKind; title: string; brief: 
       .map((b) => b.text)
       .join(" ")
       .trim();
+    // Files the container wrote that no result named: ask the Files API for everything in this container
+    if (containerId) {
+      try {
+        const page = await api.beta.files.list({ scope_id: containerId, limit: 50 });
+        const listed = [...page.data].sort((a, b) => a.created_at.localeCompare(b.created_at)).map((f) => f.id);
+        ids.push(...listed.filter((id) => !ids.includes(id)));
+      } catch {
+        // Only a fallback
+      }
+    }
     // The file of the asked kind, the last one written
     for (const id of ids.reverse()) {
       const meta = await api.files.retrieveMetadata(id);
@@ -139,7 +163,8 @@ export async function makeDocument(opts: { kind: DocKind; title: string; brief: 
       await api.files.delete(id).catch(() => {});
       return { name: meta.filename, mime: DOC_MIME[opts.kind], data, usage, model, calls, costUsd: costUsd(model, usage), note };
     }
-    throw Object.assign(new Error(`O documento não saiu${note ? `: ${note.slice(0, 300)}` : "."}`), { usage, model, calls });
+    const why = `arquivos ${ids.length}, rodadas ${calls}, parou em ${last?.stop_reason ?? "?"}, blocos: ${shapeOf(seen)}`;
+    throw Object.assign(new Error(`O documento não saiu (${why})${note ? `: ${note.slice(0, 300)}` : "."}`), { usage, model, calls });
   } finally {
     for (const id of uploaded) await api.files.delete(id).catch(() => {});
   }
