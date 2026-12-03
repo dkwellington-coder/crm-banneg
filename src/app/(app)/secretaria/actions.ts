@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
+import { canSee } from "@/lib/areas";
+import { canTouchPolicy, canTouchTask, taskScopeOf } from "@/lib/task-scope";
 import {
   connectSecretary,
   firstNudge,
@@ -33,6 +35,14 @@ async function owner() {
 }
 
 const PATH = "/secretaria";
+
+/** Tarefas (2026-12-03): whoever has the screen; a collaborator only touches their own tasks and policies. */
+async function taskUser() {
+  const user = await requireUser();
+  if (!canSee(user, "tarefas")) throw new Error("Sem acesso às Tarefas.");
+  const s = await getSecretary();
+  return { user, s, scope: taskScopeOf(user, s.members) };
+}
 
 export async function connectSecretaryAction(fresh = false) {
   await owner();
@@ -123,10 +133,9 @@ export async function testSecretaryAction(): Promise<SaveState> {
 }
 
 export async function addTaskAction(form: FormData) {
-  const user = await owner();
+  const { user, s, scope } = await taskUser();
   const title = String(form.get("title") ?? "").trim();
   if (!title) return;
-  const s = await getSecretary();
   const kind = ["tarefa", "retorno", "lembrete"].includes(String(form.get("kind"))) ? String(form.get("kind")) : "tarefa";
   const dueAt = parseBr(String(form.get("dueAt") ?? ""));
   const assignee = String(form.get("assignee") ?? "").trim();
@@ -143,7 +152,8 @@ export async function addTaskAction(form: FormData) {
       dueAt: due,
       remindAt: kind === "lembrete" ? due : null,
       nextNudgeAt: firstNudge({ kind, dueAt: due }),
-      createdBy: user.name,
+      // The name Jessica knows, so the collaborator keeps seeing the tasks they wrote for someone else
+      createdBy: scope.member?.name ?? user.name,
       repeat,
     },
   });
@@ -152,8 +162,10 @@ export async function addTaskAction(form: FormData) {
 }
 
 export async function setTaskStatusAction(id: string, status: "feita" | "cancelada" | "aberta") {
-  const user = await owner();
-  await setTaskStatus(id, status, user.name);
+  const { user, scope } = await taskUser();
+  const task = await db.secretaryTask.findUnique({ where: { id } });
+  if (!task || !canTouchTask(scope, task)) throw new Error("Essa tarefa não é sua.");
+  await setTaskStatus(id, status, scope.member?.name ?? user.name);
   revalidatePath(PATH);
   revalidatePath("/tarefas");
 }
@@ -223,9 +235,9 @@ export async function removeGuideAction(docId: string) {
 
 /** Renewed for one more year (the new end is the old one plus a year), or closed as canceled / lost. */
 export async function setPolicyStatusAction(id: string, status: "renovada" | "cancelada" | "perdida") {
-  await owner();
+  const { scope } = await taskUser();
   const p = await db.secretaryPolicy.findUnique({ where: { id } });
-  if (!p) return;
+  if (!p || !canTouchPolicy(scope, p)) return;
   const now = new Date();
   if (status === "renovada") {
     const endsAt = new Date(Date.UTC(p.endsAt.getUTCFullYear() + 1, p.endsAt.getUTCMonth(), p.endsAt.getUTCDate(), 15));

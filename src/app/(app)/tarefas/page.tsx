@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { Bell, CalendarClock, Check, CornerDownLeft, Repeat, X } from "lucide-react";
-import { requireOwnerPage } from "@/lib/access";
+import { requireArea } from "@/lib/access";
+import { policyWhere, taskScopeOf, taskWhere } from "@/lib/task-scope";
 import { db } from "@/lib/db";
 import { getSecretary } from "@/lib/secretary";
 import { taskGroup, type TaskGroup as Group, TASK_GROUPS as GROUPS } from "@/lib/task-groups";
@@ -51,18 +52,22 @@ function when(d: Date, group: Group) {
 }
 
 async function Tarefas({ searchParams }: { searchParams: Promise<Search> }) {
-  await requireOwnerPage();
+  const user = await requireArea("tarefas");
   const q = await searchParams;
   const view: View = VIEWS.some((v) => v.key === q.ver) ? (q.ver as View) : "todas";
   const who = q.quem ?? "";
   const today = new Date().getTime();
   const soon = new Date(today + 31 * 86_400_000);
-  const [open, done, s, renewals, portfolio] = await Promise.all([
-    db.secretaryTask.findMany({ where: { status: "aberta" }, orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }], take: 300 }),
-    db.secretaryTask.findMany({ where: { status: "feita" }, orderBy: { doneAt: "desc" }, take: 10 }),
-    getSecretary(),
-    db.secretaryPolicy.findMany({ where: { status: "ativa", endsAt: { lte: soon, gte: new Date(today - 8 * 86_400_000) } }, orderBy: { endsAt: "asc" }, take: 100 }),
-    db.secretaryPolicy.count({ where: { status: "ativa" } }),
+  const s = await getSecretary();
+  // The owner and the partners see everything; a collaborator only their own (lib/task-scope)
+  const scope = taskScopeOf(user, s.members);
+  const tw = taskWhere(scope);
+  const pw = policyWhere(scope);
+  const [open, done, renewals, portfolio] = await Promise.all([
+    db.secretaryTask.findMany({ where: { AND: [tw, { status: "aberta" }] }, orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }], take: 300 }),
+    db.secretaryTask.findMany({ where: { AND: [tw, { status: "feita" }] }, orderBy: { doneAt: "desc" }, take: 10 }),
+    db.secretaryPolicy.findMany({ where: { AND: [pw, { status: "ativa", endsAt: { lte: soon, gte: new Date(today - 8 * 86_400_000) } }] }, orderBy: { endsAt: "asc" }, take: 100 }),
+    db.secretaryPolicy.count({ where: { AND: [pw, { status: "ativa" }] } }),
   ]);
   const now = new Date();
   const people = [...new Set(open.map((t) => t.assignee).filter((a): a is string => !!a))].sort((a, b) => a.localeCompare(b, "pt-BR"));
@@ -113,7 +118,7 @@ async function Tarefas({ searchParams }: { searchParams: Promise<Search> }) {
       <Card className="space-y-1 p-0!">
         <form action={addTaskAction} className="flex flex-wrap gap-2 border-b border-slate-100 p-3">
           <input name="title" required placeholder="+ Nova tarefa" className={`${inputCls} min-w-0 flex-[2_1_14rem]`} aria-label="Nova tarefa" />
-          <input name="assignee" placeholder="Quem" list="tarefas-people" defaultValue={who && who !== "-" ? who : ""} className={`${inputCls} flex-[1_1_7rem]`} aria-label="Responsável" />
+          <input name="assignee" placeholder="Quem" list="tarefas-people" defaultValue={who && who !== "-" ? who : scope.all ? "" : scope.name} className={`${inputCls} flex-[1_1_7rem]`} aria-label="Responsável" />
           <input name="dueAt" type="datetime-local" className={`${inputCls} flex-[1_1_11rem]`} aria-label="Prazo" />
           <select name="repeat" defaultValue="" className={`${inputCls} flex-[1_1_8rem]`} aria-label="Repetir">
             <option value="">Não repete</option>

@@ -25,8 +25,8 @@ const ALL_ITEMS: Item[] = [
   { href: "/artes", label: "Artes", icon: Palette, area: "artes" },
   // The owner's own (no area): his secretary in the WhatsApp group
   { href: "/secretaria", label: "Secretária", icon: Bot },
-  // Her tasks as a short checklist (owner only)
-  { href: "/tarefas", label: "Tarefas", icon: ListTodo },
+  // Her tasks as a short checklist: whoever has "Tarefas" in Acessos (a collaborator sees only theirs)
+  { href: "/tarefas", label: "Tarefas", icon: ListTodo, area: "tarefas" },
 ];
 const ALL_SETUP: Item[] = [
   { href: "/integracoes", label: "Integrar", icon: Plug, area: "integracoes" },
