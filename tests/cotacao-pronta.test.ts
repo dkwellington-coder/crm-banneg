@@ -200,6 +200,7 @@ describe.skipIf(!dbUrl)("quote-ready notice", () => {
     expect(mails[0].body).toContain("DADOS PARA A COTAÇÃO\nPlaca: CXV6635");
     expect(mails[0].body).toContain(`- ${docs[0].name} (em anexo)`);
     expect(mails[0].body).toContain("Camila Ayala: CXV6635");
+    expect(mails[0].body).toContain("Camila Ayala: (mandou uma foto)");
     expect(mails[0].body).toContain("Alice: Recebi a CNH e a placa!");
     expect(mails[0].attachments).toHaveLength(1);
     expect(mails[0].attachments[0]).toMatchObject({ filename: docs[0].name, contentType: "image/jpeg" });

@@ -114,6 +114,10 @@ export function quoteWhatsAppText(lead: NoticeLead, sheet: string, files: string
     .join("\n\n");
 }
 
+const SENT: Record<string, string> = { image: "(mandou uma foto)", document: "(mandou um arquivo)", video: "(mandou um vídeo)", sticker: "(figurinha)" };
+/** "[image recebido]" as a person writes it; the caption, when there is one, stays after it. */
+const readable = (body: string) => body.replace(/^\[(\w+) recebido\]\n?/, (_, kind: string) => `${SENT[kind] ?? `(mandou ${kind})`} `).trim();
+
 /** The e-mail: the same and the whole conversation, the files attached. */
 export function quoteEmailText(
   lead: NoticeLead,
@@ -134,7 +138,7 @@ export function quoteEmailText(
         : "O cliente não mandou arquivo nesta conversa."
     }`,
     `Ficha no CRM: ${CRM_URL}/leads/${lead.id}`,
-    `CONVERSA NO WHATSAPP\n${transcript.map((m) => `[${formatSlot(m.createdAt)}] ${m.direction === "IN" ? lead.name?.trim() || "Cliente" : m.author}: ${m.body}`).join("\n")}`,
+    `CONVERSA NO WHATSAPP\n${transcript.map((m) => `[${formatSlot(m.createdAt)}] ${m.direction === "IN" ? lead.name?.trim() || "Cliente" : m.author}: ${readable(m.body)}`).join("\n")}`,
   ]
     .filter(Boolean)
     .join("\n\n");
