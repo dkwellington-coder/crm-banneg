@@ -12,6 +12,7 @@ import { sendWhatsApp } from "@/lib/messaging";
 import { clearAlerts } from "@/lib/alerts";
 import { enqueue } from "@/lib/queue";
 import { getSettings, saveSettings } from "@/lib/settings";
+import { parseNoticeForm } from "@/lib/quote-notice";
 import { getHealth, savedWhatsAppNumbers } from "@/lib/whatsapp";
 import { importLeads, importSummary } from "@/lib/import";
 import { ACTIONS, emailList, UNITS, type PersonVersion, type RuleConfig } from "@/lib/rules";
@@ -481,6 +482,19 @@ export async function savePipelineWhatsAppAction(pipelineId: string, form: FormD
   await db.pipeline.update({ where: { id: pipelineId }, data: { whatsappNumberId, sdrId } });
   revalidatePath(`/funis/${pipelineId}`);
   revalidatePath("/integracoes");
+}
+
+/** Funis > Aviso de cotação pronta: who hears when the SDR has everything for a quote in this funnel. */
+export async function savePipelineQuoteNoticeAction(pipelineId: string, form: FormData) {
+  await requireManager("funil");
+  await db.pipeline.findUniqueOrThrow({ where: { id: pipelineId }, select: { id: true } });
+  const notice = parseNoticeForm(String(form.get("whatsapp") ?? ""), String(form.get("emails") ?? ""));
+  const { quoteNotices } = await getSettings();
+  const next = { ...quoteNotices };
+  if (notice.whatsapp.length || notice.emails.length) next[pipelineId] = notice;
+  else delete next[pipelineId];
+  await saveSettings({ quoteNotices: next });
+  revalidatePath(`/funis/${pipelineId}`);
 }
 
 export async function setDefaultPipelineAction(pipelineId: string) {

@@ -88,3 +88,50 @@ export async function hasApolice(lead: Pick<Lead, "id" | "stageEnteredAt">, leav
   const where = { leadId: lead.id, kind: APOLICE, sha256: { not: null }, ...(since && { createdAt: { gte: since } }) };
   return (await db.leadDocument.count({ where })) > 0;
 }
+
+// ---------- What the client sends on WhatsApp ----------
+
+/** A photo or a file the client sent on WhatsApp (CNH, the current policy, a bill): kept for the quote, never a policy. */
+export const CLIENTE = "CLIENTE";
+
+const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf" };
+
+/** The name a client's file is kept under: its own when it had one, else "Foto do cliente 07-12 14h10.jpg". */
+export function clientFileName(file: { kind: "image" | "document"; filename?: string | null }, mimeType: string, at: Date) {
+  const own = file.filename?.replace(/[\\/\r\n"]+/g, " ").trim().slice(0, 150);
+  if (own) return own;
+  const when = at
+    .toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+    .replace(/\//g, "-")
+    .replace(/,?\s+/, " ")
+    .replace(":", "h");
+  const ext = EXT[mimeType] ?? mimeType.split("/").pop()?.replace(/[^a-z0-9]/gi, "").slice(0, 8) ?? "bin";
+  return `${file.kind === "image" ? "Foto" : "Arquivo"} do cliente ${when}.${ext}`;
+}
+
+/** Keeps what the client sent. Throws when it is too big; the caller logs it and the conversation goes on. */
+export async function saveClientFile(
+  leadId: string,
+  file: { kind: "image" | "document"; filename?: string | null },
+  content: { data: Uint8Array; mimeType: string },
+  at: Date,
+  from: string,
+) {
+  if (!content.data.length) throw new Error("arquivo vazio");
+  if (content.data.length > MAX_LEAD_DOCUMENT_BYTES) throw new Error("arquivo maior que 20 MB");
+  const data = new Uint8Array(content.data);
+  return db.leadDocument.create({
+    data: {
+      leadId,
+      kind: CLIENTE,
+      name: clientFileName(file, content.mimeType, at),
+      mimeType: content.mimeType,
+      size: data.length,
+      sha256: createHash("sha256").update(data).digest("hex"),
+      data,
+      uploadedBy: from,
+      createdAt: at,
+    },
+    select: { id: true, name: true },
+  });
+}

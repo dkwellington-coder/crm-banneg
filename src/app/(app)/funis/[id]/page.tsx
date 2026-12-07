@@ -2,13 +2,17 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { after } from "next/server";
-import { ArrowLeft, Bot, MessageCircle, Sparkles, Star } from "lucide-react";
+import { ArrowLeft, Bell, Bot, MessageCircle, Sparkles, Star } from "lucide-react";
 import { requireArea } from "@/lib/access";
 import { db } from "@/lib/db";
 import { Loading, btnCls, btnGhostCls, inputCls } from "@/components/ui";
 import type { RuleConfig, RuleTrigger } from "@/lib/rules";
 import { refreshWhatsAppNumbers, savedWhatsAppNumbers } from "@/lib/whatsapp";
-import { renamePipelineAction, savePipelineAiAction, savePipelineWhatsAppAction, setDefaultPipelineAction } from "../../../actions";
+import { renamePipelineAction, savePipelineAiAction, savePipelineQuoteNoticeAction, savePipelineWhatsAppAction, setDefaultPipelineAction } from "../../../actions";
+import { getSettings } from "@/lib/settings";
+import { noticeOf } from "@/lib/quote-notice";
+import { teamSender } from "@/lib/team-alert";
+import { phoneLabel } from "@/lib/calendar";
 import { StageCard, type StageData } from "./StageCard";
 import { AddStageForm, DeletePipelineButton } from "./PipelineControls";
 
@@ -45,14 +49,17 @@ async function Editor({ params }: { params: PageProps<"/funis/[id]">["params"] }
     },
   });
   if (!pipeline) notFound();
-  const [allStages, emails, sdrs, waTemplates, pipelines, numbers] = await Promise.all([
+  const [allStages, emails, sdrs, waTemplates, pipelines, numbers, settings] = await Promise.all([
     db.stage.findMany({ orderBy: [{ pipeline: { position: "asc" } }, { position: "asc" }], include: { pipeline: { select: { name: true } } } }),
     db.emailTemplate.findMany({ where: { active: true }, orderBy: { key: "asc" }, select: { key: true, name: true } }),
     db.sdrAgent.findMany({ where: { active: true }, select: { id: true, name: true } }),
     db.whatsAppTemplate.findMany({ orderBy: { name: "asc" }, select: { name: true, status: true, body: true } }),
     db.pipeline.findMany({ where: { id: { not: id } }, orderBy: { position: "asc" }, select: { id: true, name: true } }),
     accountNumbers(),
+    getSettings(),
   ]);
+  const quoteNotice = noticeOf(settings, pipeline.id);
+  const quoteSender = teamSender(settings);
   const canEdit = user.role !== "SELLER";
   const mainId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   const mainNumber = numbers?.numbers.find((n) => n.id === mainId);
@@ -224,6 +231,37 @@ async function Editor({ params }: { params: PageProps<"/funis/[id]">["params"] }
             Vale para as conversas que começam neste funil: leads novos, indicações e quem escreve para este número pela primeira vez. Conversas já em
             andamento continuam no número delas.
             {!ownNumbers.length && " Os números vêm da conta do WhatsApp na Meta: em Integrações, clique em Verificar número."}
+          </p>
+          {canEdit && (
+            <div className="flex justify-end">
+              <button className={btnCls}>Salvar</button>
+            </div>
+          )}
+        </form>
+      </details>
+
+      <details className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
+        <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold">
+          <Bell size={16} className="text-brand" /> Aviso de cotação pronta
+          <span className="font-normal text-slate-500">
+            {quoteNotice ? [...quoteNotice.whatsapp.map((n) => phoneLabel(n)), ...quoteNotice.emails].join(", ") : "desligado"}
+          </span>
+        </summary>
+        <form action={savePipelineQuoteNoticeAction.bind(null, pipeline.id)} className="mt-3 space-y-3 text-sm">
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="font-medium text-slate-700">WhatsApp de quem cota (um por linha)</span>
+              <textarea name="whatsapp" rows={3} defaultValue={quoteNotice?.whatsapp.map((n) => phoneLabel(n)).join("\n") ?? ""} disabled={!canEdit} placeholder="17 98100-5114" className={inputCls} />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium text-slate-700">E-mails (um por linha)</span>
+              <textarea name="emails" rows={3} defaultValue={quoteNotice?.emails.join("\n") ?? ""} disabled={!canEdit} placeholder="seguros@banneg.com.br" className={inputCls} />
+            </label>
+          </div>
+          <p className="text-xs text-slate-500">
+            Quando a SDR deste funil recebe todos os dados e documentos da cotação, avisa estas pessoas uma vez por indicação: no WhatsApp, o resumo e os
+            arquivos do cliente; no e-mail, a ficha, a conversa inteira e os arquivos em anexo. O WhatsApp sai do número conectado em Integrações &gt; Grupo
+            de reuniões{quoteSender ? "" : " (nenhum conectado agora: só o e-mail sai)"}. Deixe os dois campos vazios para desligar.
           </p>
           {canEdit && (
             <div className="flex justify-end">

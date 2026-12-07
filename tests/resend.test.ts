@@ -118,6 +118,8 @@ describe.skipIf(!dbUrl)("resend after an account block", () => {
       slotIndex: null,
       handoffTo: null,
       sendCof: false,
+      quoteReady: false,
+      quoteSheet: "",
       reason: "quer conversar",
       summary: "Felipe quer conversar.",
     };

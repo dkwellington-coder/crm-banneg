@@ -2,7 +2,8 @@ import nodemailer from "nodemailer";
 import { materialFileName } from "./settings";
 import { mediaKind } from "./whatsapp";
 
-export type EmailAttachment = { filename: string; href: string };
+// href: a public file the mail server fetches; content: the bytes themselves (a client's document kept in the CRM)
+export type EmailAttachment = { filename: string; href?: string; content?: Buffer; contentType?: string };
 
 /**
  * PDFs and photos of the materials go attached to the e-mail instead of as links, and the text

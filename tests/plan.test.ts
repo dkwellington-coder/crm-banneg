@@ -17,6 +17,8 @@ function decision(over: Partial<SdrDecision>): SdrDecision {
     slotIndex: null,
     handoffTo: null,
     sendCof: false,
+    quoteReady: false,
+    quoteSheet: "",
     reason: "faltam dados",
     summary: "",
     ...over,

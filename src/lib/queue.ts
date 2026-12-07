@@ -14,6 +14,8 @@ export type JobType =
   | "whatsapp.resend"
   | "portal.status"
   | "portal.email"
+  | "quote.whatsapp"
+  | "quote.email"
   | "secretaria.turn"
   | "secretaria.documento";
 

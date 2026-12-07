@@ -110,6 +110,8 @@ describe.skipIf(!dbUrl)("lead flow", () => {
       slotIndex: null,
       handoffTo: null,
       sendCof: false,
+      quoteReady: false,
+      quoteSheet: "",
       reason: "capital e região ok",
       summary: "Ana, Curitiba, R$ 300 mil.",
     };
@@ -160,7 +162,7 @@ describe.skipIf(!dbUrl)("lead flow", () => {
     expect(l.aiPaused).toBe(false);
     await db.job.updateMany({ where: { leadId: lead.id, type: "rule.run", status: "PENDING" }, data: { status: "CANCELLED", dedupeKey: null } });
     const reply = (over: Partial<SdrDecision>): SdrDecision => ({
-      reply: "Claro!", extracted: empty, score: 70, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, reason: "x", summary: "Bia", ...over,
+      reply: "Claro!", extracted: empty, score: 70, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, quoteReady: false, quoteSheet: "", reason: "x", summary: "Bia", ...over,
     });
 
     // "Preciso remarcar": the AI offers times, the meeting stays marked meanwhile
@@ -570,7 +572,7 @@ describe.skipIf(!dbUrl)("lead flow", () => {
     const nudges = () => db.message.count({ where: { leadId: lead.id, body: "Oi, Rafa! Ainda por aí?" } });
 
     // 1. The AI answered and the lead went quiet: the reminder goes
-    nextDecision.value = { reply: "Que bom, Rafa! De qual cidade você fala?", extracted: empty, score: 30, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, reason: "", summary: "" };
+    nextDecision.value = { reply: "Que bom, Rafa! De qual cidade você fala?", extracted: empty, score: 30, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, quoteReady: false, quoteSheet: "", reason: "", summary: "" };
     await leads.handleInbound({ phone: "11933330000", body: "Oi", externalId: "n1", at: new Date() });
     await drain();
     await nudge();
@@ -603,7 +605,7 @@ describe.skipIf(!dbUrl)("lead flow", () => {
     });
     const { lead } = await leads.createLead({ name: "Mauro Dias", phone: "11944440000", source: "site" }, "teste");
     await drain();
-    nextDecision.value = { reply: "Que bom, Mauro! Qual destes horários fica melhor?", extracted: empty, score: 40, temperature: "quente", decision: "offer_meeting", slotIndex: null, handoffTo: null, sendCof: false, reason: "", summary: "" };
+    nextDecision.value = { reply: "Que bom, Mauro! Qual destes horários fica melhor?", extracted: empty, score: 40, temperature: "quente", decision: "offer_meeting", slotIndex: null, handoffTo: null, sendCof: false, quoteReady: false, quoteSheet: "", reason: "", summary: "" };
     await leads.handleInbound({ phone: "11944440000", body: "Quero conhecer", externalId: "h1", at: new Date() });
     await drain();
     expect((await db.lead.findUniqueOrThrow({ where: { id: lead.id } })).stageId).toBe(qualificado.id);
@@ -716,7 +718,7 @@ describe.skipIf(!dbUrl)("lead flow", () => {
     const sdr = await import("@/lib/sdr");
     vi.mocked(sdr.runSdrTurn).mockImplementationOnce(async () => {
       await db.lead.update({ where: { id: lead.id }, data: { aiPaused: true } });
-      return { reply: "Resposta que não deve sair", extracted: empty, score: 50, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, reason: "", summary: "" };
+      return { reply: "Resposta que não deve sair", extracted: empty, score: 50, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, quoteReady: false, quoteSheet: "", reason: "", summary: "" };
     });
     const results = await drain();
     expect(sent).toEqual([]);
@@ -764,7 +766,7 @@ describe.skipIf(!dbUrl)("lead flow", () => {
     // Credit is back (the check every 10 minutes got an answer): the banner goes and Dani gets her answer
     expect(await health.aiAnswered()).toBe(1);
     expect(await health.getAiHealth()).toBeNull();
-    nextDecision.value = { reply: "Oi Dani! Desculpe a demora.", extracted: empty, score: 40, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, reason: "", summary: "" };
+    nextDecision.value = { reply: "Oi Dani! Desculpe a demora.", extracted: empty, score: 40, temperature: "morno", decision: "continue", slotIndex: null, handoffTo: null, sendCof: false, quoteReady: false, quoteSheet: "", reason: "", summary: "" };
     await drain();
     expect(sent).toEqual([{ to: "5541999990007", type: "text", body: "Oi Dani! Desculpe a demora." }]);
     expect(await db.task.findMany({ where: { title: "Automação falhou (sdr.reply): verificar", doneAt: null }, select: { leadId: true } })).toEqual([{ leadId: b.id }]);
