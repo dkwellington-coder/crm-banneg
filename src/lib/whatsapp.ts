@@ -223,9 +223,14 @@ export type InboundMessage = {
   interactive?: { button_reply?: { title: string }; list_reply?: { title: string } };
   // Voice notes come with voice: true; both are files kept at Meta for a while
   audio?: { id: string; mime_type?: string; voice?: boolean };
+  // A photo or a file the lead sent (the CNH, the policy...): also kept at Meta for a while, with an optional caption
+  image?: InboundFile;
+  document?: InboundFile;
   // The click-to-WhatsApp ad (or post) that opened the conversation, on its first message
   referral?: { source_type?: string; source_id?: string; source_url?: string; headline?: string; ctwa_clid?: string };
 };
+
+export type InboundFile = { id: string; mime_type?: string; filename?: string; caption?: string };
 
 export type AdReferral = { campaign: string; adId: string | null; url: string | null; clickId: string | null };
 
@@ -267,8 +272,16 @@ export function messageText(m: InboundMessage) {
     m.button?.text ??
     m.interactive?.button_reply?.title ??
     m.interactive?.list_reply?.title ??
-    `[${m.type} recebido]`
+    // The caption goes on the line below, so the first line stays "[image recebido]" for whoever reads the kind from it
+    `[${m.type} recebido]${(m.image ?? m.document)?.caption?.trim() ? `\n${(m.image ?? m.document)!.caption!.trim()}` : ""}`
   );
+}
+
+/** The photo or file of a message (the CNH, the policy...), to be kept on the lead; undefined for anything else. */
+export function inboundFile(m: InboundMessage) {
+  const f = m.image ?? m.document;
+  if (!f?.id) return undefined;
+  return { id: f.id, kind: m.image ? ("image" as const) : ("document" as const), mimeType: f.mime_type?.split(";")[0], filename: f.filename };
 }
 
 // ---------- Numbers of the WhatsApp account ----------

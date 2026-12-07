@@ -327,6 +327,8 @@ describe.skipIf(!dbUrl)("a person's referral", () => {
       slotIndex: null,
       handoffTo: null,
       sendCof: false,
+      quoteReady: false,
+      quoteSheet: "",
       reason: "respondeu",
       summary: "Pediu cotação.",
     };

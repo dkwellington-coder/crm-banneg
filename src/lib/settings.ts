@@ -3,6 +3,8 @@ import { isWindowOpen, phoneVariants } from "./whatsapp";
 
 export type BusinessHours = { start: number; end: number; days: number[]; timezone: string };
 
+export type QuoteNotice = { whatsapp: string[]; emails: string[] };
+
 export type CrmSettings = {
   companyName: string;
   // Questions the SDR must get answered before the lead counts as qualified
@@ -24,6 +26,9 @@ export type CrmSettings = {
   testContacts: string[];
   // In test mode, still really answer whoever wrote in the last 24 hours (old-lead queues stay simulated)
   answerInbound: boolean;
+  // Per funnel id: who hears when the SDR has every datum and document a quote needs (Wellington, 2026-12-07: Bruna on
+  // WhatsApp, seguros@ and suporte.seguros@ by e-mail). The WhatsApp goes from the number that posts in the team's group
+  quoteNotices: Record<string, QuoteNotice>;
   // Files the AI, the automations and the e-mails send as links: {{video_ganhos}} -> URL
   materials: Record<string, string>;
 };
@@ -80,6 +85,7 @@ export const DEFAULT_SETTINGS: CrmSettings = {
   testMode: true,
   testContacts: [],
   answerInbound: false,
+  quoteNotices: {},
   materials: DEFAULT_MATERIALS,
 };
 

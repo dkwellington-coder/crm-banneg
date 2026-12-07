@@ -20,6 +20,7 @@ import { aiAccountProblem, aiAnswered, setAiHealth } from "./ai-health";
 import { sendPortalStatus, type PortalBody } from "./portal";
 import { sendPortalEmail } from "./portal-email";
 import { sendTeamMeetingAlert, teamGroupOn } from "./team-alert";
+import { noticeOf, quoteReady, sendQuoteEmail, sendQuoteWhatsApp } from "./quote-notice";
 
 type Handler = (job: Job, lead: Lead | null) => Promise<string>;
 
@@ -56,7 +57,14 @@ async function sdrContext(lead: Lead) {
       persona: agent.persona,
       settings,
       funnel: pipeline
-        ? { id: pipeline.id, name: pipeline.name, goal: pipeline.aiGoal, questions: pipeline.aiQuestions, handoffStages: subjectStages.map((s) => s.name) }
+        ? {
+            id: pipeline.id,
+            name: pipeline.name,
+            goal: pipeline.aiGoal,
+            questions: pipeline.aiQuestions,
+            handoffStages: subjectStages.map((s) => s.name),
+            quoteNotice: !!noticeOf(settings, pipeline.id),
+          }
         : undefined,
       knowledge,
       lead: {
@@ -189,9 +197,11 @@ const handlers: Record<string, Handler> = {
       if (target) await moveLead(lead.id, target.id, agent.name, discarded ? { lostReason: discardReason(decision) } : {});
       else await db.lead.update({ where: { id: lead.id }, data: { status: plan.status } });
       if (plan.handoffTask) await ensureTask(lead.id, lead.ownerId ?? owner?.id ?? null, plan.handoffTask);
+      // Every datum and document of the quote is in: whoever quotes hears it now (once for this referral)
+      if (decision.quoteReady && ctx.funnel?.quoteNotice) await quoteReady(lead, decision.quoteSheet, agent.name);
     } catch (e) {
       await logEvent(lead.id, "ai.after_reply_failed", agent.name, `A IA respondeu, mas o passo seguinte falhou: ${(e as Error).message}`);
-      await ensureTask(lead.id, lead.ownerId ?? owner?.id ?? null, "Conferir o lead: a IA respondeu, mas a COF, a etapa ou a passagem para o time falhou");
+      await ensureTask(lead.id, lead.ownerId ?? owner?.id ?? null, "Conferir o lead: a IA respondeu, mas a COF, a etapa, a passagem para o time ou o aviso de cotação falhou");
     }
     return `${decisionLabel[decision.decision]} (score ${decision.score})`;
   },
@@ -263,6 +273,14 @@ const handlers: Record<string, Handler> = {
 
   async "portal.email"(job) {
     return sendPortalEmail(job.payload);
+  },
+
+  async "quote.whatsapp"(job) {
+    return sendQuoteWhatsApp(String((job.payload as { eventId?: string }).eventId ?? ""));
+  },
+
+  async "quote.email"(job) {
+    return sendQuoteEmail(String((job.payload as { eventId?: string }).eventId ?? ""));
   },
 
   async "meeting.team_alert"(job) {

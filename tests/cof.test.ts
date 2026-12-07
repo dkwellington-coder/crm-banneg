@@ -117,6 +117,8 @@ describe.skipIf(!dbUrl)("COF", () => {
       slotIndex: null,
       handoffTo: null,
       sendCof: true,
+      quoteReady: false,
+      quoteSheet: "",
       reason: "pediu a COF",
       summary: "Rafa pediu a COF antes da reunião.",
     };

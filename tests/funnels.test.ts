@@ -216,6 +216,8 @@ describe.skipIf(!dbUrl)("funnels", () => {
       slotIndex: null,
       handoffTo: null,
       sendCof: false,
+      quoteReady: false,
+      quoteSheet: "",
       reason: "retomou interesse",
       summary: "Bia retomou.",
     };
@@ -250,6 +252,8 @@ describe.skipIf(!dbUrl)("funnels", () => {
       decision: "handoff" as const,
       slotIndex: null,
       sendCof: false,
+      quoteReady: false,
+      quoteSheet: "",
       reason: "Consórcio: carro de R$ 80 mil",
       summary: "",
     };

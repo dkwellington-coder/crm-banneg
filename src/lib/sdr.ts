@@ -32,6 +32,12 @@ export const SdrDecision = z.object({
     .nullable()
     .describe("Com handoff, quando o funil lista etapas de atendimento por assunto: o nome exato da que combina com o assunto. Senão, null."),
   sendCof: z.boolean().describe("true só quando o lead pediu a COF ou os documentos oficiais da franquia e o nome e o e-mail dele já são conhecidos (nos dados ou nesta conversa)."),
+  quoteReady: z
+    .boolean()
+    .describe("true só em funil com \"Cotação pronta\" nas instruções, quando todos os dados e documentos da cotação do produto do lead já estão na conversa. Senão, false."),
+  quoteSheet: z
+    .string()
+    .describe("Com quoteReady true: a ficha para cotar, um dado por linha (\"Placa: ...\"), com tudo o que o lead informou para a cotação. Senão, vazio."),
   // A discard sends this sentence to the store that referred the lead (the loss reason it reads in the portal)
   reason: z.string().describe("Uma frase explicando a decisão, para o histórico do lead. Se o lead foi indicado por uma loja parceira e a decisão é disqualify, a loja lê esta frase no portal: diga o motivo sem expor dados pessoais ou financeiros do lead."),
   summary: z.string().describe("Resumo atualizado do lead para o gerente de negócios, em até 5 linhas."),
@@ -45,7 +51,8 @@ export type SdrContext = {
   settings: CrmSettings;
   // The funnel's own goal and questions (products, unions...); empty = franchise sales
   // handoffStages: stages where a person takes over a subject (consórcio...), besides the funnel's default one
-  funnel?: { id?: string; name: string; goal: string | null; questions: string[]; handoffStages?: string[] };
+  // quoteNotice: someone is told when the quote has everything (Funis > Aviso de cotação pronta)
+  funnel?: { id?: string; name: string; goal: string | null; questions: string[]; handoffStages?: string[]; quoteNotice?: boolean };
   knowledge: { title: string; content: string }[];
   lead: {
     name: string | null;
@@ -76,6 +83,11 @@ export function buildSystemPrompt(ctx: Pick<SdrContext, "agentName" | "persona" 
   const subjects = ctx.funnel?.handoffStages?.length
     ? ` Este funil tem etapas de atendimento por assunto: ${ctx.funnel.handoffStages.map((n) => `"${n}"`).join(", ")}. Se o assunto do lead for um destes, preencha handoffTo com o nome exato da etapa; se não, deixe null.`
     : "";
+  const quote = ctx.funnel?.quoteNotice
+    ? `
+
+Cotação pronta: quando todos os dados e documentos pedidos acima para o produto do lead já estiverem nesta conversa (o lead mandou ou disse que não tem, por exemplo "não tenho seguro hoje"), marque quoteReady = true e escreva em quoteSheet a ficha para cotar, um dado por linha, só com o que o lead informou. Na resposta, agradeça, diga que recebeu tudo e que a equipe do ${ctx.settings.companyName} vai preparar a cotação e retornar por aqui. Documento que o lead mandou aparece como "[image recebido]" ou "[document recebido]": conte como enviado o documento que você pediu logo antes. Enquanto faltar algum dado, quoteReady = false. Depois de avisar que recebeu tudo, siga atendendo com quoteReady = false.`
+    : "";
   return `Você é ${ctx.agentName}, SDR (pré-vendedora) do ${ctx.settings.companyName}, conversando com leads pelo WhatsApp.${ctx.funnel ? ` Este lead está no funil "${ctx.funnel.name}".` : ""}
 
 ${ctx.persona}
@@ -83,7 +95,7 @@ ${ctx.persona}
 ${goal}
 
 Dados que você precisa coletar, um ou dois por mensagem, de forma natural:
-${questions.map((q) => `- ${q}`).join("\n")}
+${questions.map((q) => `- ${q}`).join("\n")}${quote}
 
 Como decidir (campo "decision"):
 - continue: ainda faltam dados ou o lead está tirando dúvidas.

@@ -8,6 +8,7 @@ import { AUDIO_MARK, downloadWhatsAppMedia, transcribe } from "./audio";
 import { SEND_ERROR_STAGE, sendWhatsApp } from "./messaging";
 import { NO_SHOW_STAGE, PERSON_REFERRER, REFERRAL_FUNNEL, REFERRER_KIND, referredByPerson, referrerOf, STAGE_KEYS } from "./plan";
 import { formatSlot } from "./calendar";
+import { saveClientFile } from "./lead-documents";
 import { queueCapi } from "./meta-capi";
 import { DUPLICATE_MARK, NO_REASON } from "./portal-status";
 import { queuePortalStatus, referralClosure, reopenReferrals } from "./portal";
@@ -190,6 +191,22 @@ export async function receiveAudio(messageId: string, mediaId: string) {
   }
 }
 
+/**
+ * A photo or a file the lead sent: kept on the lead (Documentos do cliente), so the team quotes from it and the quote's
+ * notice takes it along. A file that could not be kept only leaves a line on the timeline: the conversation goes on.
+ */
+export async function receiveFile(leadId: string, file: NonNullable<Parameters<typeof handleInbound>[0]["file"]>, at: Date, from: string) {
+  try {
+    const content = await downloadWhatsAppMedia(file.id);
+    const doc = await saveClientFile(leadId, file, { data: content.data, mimeType: file.mimeType ?? content.mimeType }, at, from);
+    await logEvent(leadId, "whatsapp.file", "WhatsApp", `Arquivo do cliente guardado: ${doc.name}.`, { documentId: doc.id });
+    return doc;
+  } catch (e) {
+    await logEvent(leadId, "whatsapp.file_failed", "WhatsApp", `Não deu para guardar o arquivo que o cliente mandou: ${(e as Error).message.replace("o áudio", "o arquivo")}`);
+    return null;
+  }
+}
+
 // The task a person gets when a message waits for them and not for the AI
 const ANSWER_TASK = "Responder mensagem do lead no WhatsApp";
 
@@ -200,6 +217,8 @@ export async function handleInbound(input: {
   externalId: string;
   at: Date;
   audio?: { id: string; mimeType?: string };
+  // A photo or a file (the CNH, the policy): kept on the lead for the quote
+  file?: { id: string; kind: "image" | "document"; mimeType?: string; filename?: string };
   // Meta's id of our number the lead wrote to (the webhook's metadata.phone_number_id)
   phoneNumberId?: string | null;
   // The click-to-WhatsApp ad the lead came from
@@ -290,6 +309,7 @@ export async function handleInbound(input: {
   // A greeting still waiting for the lead does not go: it wrote. Also when Meta's time of the message is older than the
   // greeting (the store's referral got here a moment after the client pressed send)
   await cancelGreetings(lead.id);
+  if (input.file) await receiveFile(lead.id, input.file, input.at, lead.name ?? "Cliente");
   const said = input.audio ? await receiveAudio(msg.id, input.audio.id) : input.body;
   if (said !== null && isStopRequest(said)) return optOut(lead);
   // The lead answered: the "sem resposta" clock starts over

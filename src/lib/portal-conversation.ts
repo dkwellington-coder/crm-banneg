@@ -92,10 +92,12 @@ async function window(lead: { id: string; externalId: string | null; stageEntere
   return { from: arrived ?? null, to: null };
 }
 
+// A photo or a file with a caption comes as "[image recebido]" and the caption on the line below
 const fileOf = (body: string) => {
-  const kind = /^\[(\w+) recebido\]$/.exec(body.trim())?.[1];
+  const kind = /^\[(\w+) recebido\]$/.exec(body.trim().split("\n")[0].trim())?.[1];
   return kind ? (FILES[kind] ?? "um arquivo") : null;
 };
+const captionOf = (body: string) => body.trim().split("\n").slice(1).join("\n").trim();
 
 /** The conversation the store sees for a referral ("portal:<id>"); null when the referral never became a lead. */
 export async function portalConversation(ref: string): Promise<PortalConversation | null> {
@@ -130,7 +132,7 @@ export async function portalConversation(ref: string): Promise<PortalConversatio
       const audio = m.mediaKind === "audio";
       const anexo = audio ? null : fileOf(m.body);
       // An audio that was not transcribed comes as "[audio recebido]": no transcript to show
-      const texto = anexo || (audio && fileOf(m.body)) ? "" : maskSensitive(m.body);
+      const texto = anexo ? maskSensitive(captionOf(m.body)) : audio && fileOf(m.body) ? "" : maskSensitive(m.body);
       const de = m.direction === "IN" ? "CLIENTE" : sdr && m.author === sdr ? "ATENDENTE" : "EQUIPE";
       return { id: m.id, de, nome: de === "ATENDENTE" ? sdr : null, texto, anexo, audio, em: m.createdAt.toISOString() };
     });

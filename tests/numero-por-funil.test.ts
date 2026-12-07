@@ -46,6 +46,8 @@ const reply = (text: string): SdrDecision => ({
   slotIndex: null,
   handoffTo: null,
   sendCof: false,
+  quoteReady: false,
+  quoteSheet: "",
   reason: "respondeu",
   summary: "Pediu cotação.",
 });

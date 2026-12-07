@@ -36,6 +36,7 @@ import { googleConfigured, googleLinks } from "@/lib/google";
 import { cofDeadline, dateTimeBr, sizeLabel } from "@/lib/cof";
 import { VERSION_EVENTS, VERSION_MESSAGES, versionOf } from "@/lib/inbox";
 import { LiveRefresh } from "@/components/LiveRefresh";
+import { CLIENTE } from "@/lib/lead-documents";
 
 export default function LeadPage({ params }: PageProps<"/leads/[id]">) {
   return (
@@ -85,7 +86,7 @@ async function LeadView({ params }: { params: PageProps<"/leads/[id]">["params"]
         documents: {
           where: { sha256: { not: null } },
           orderBy: { createdAt: "asc" },
-          select: { id: true, name: true, size: true, uploadedBy: true, createdAt: true },
+          select: { id: true, name: true, size: true, uploadedBy: true, createdAt: true, kind: true },
         },
       },
     }),
@@ -97,6 +98,8 @@ async function LeadView({ params }: { params: PageProps<"/leads/[id]">["params"]
     googleConfigured() ? googleLinks() : [],
   ]);
   if (!lead) notFound();
+  const policies = lead.documents.filter((d) => d.kind !== CLIENTE);
+  const clientFiles = lead.documents.filter((d) => d.kind === CLIENTE);
   lead.messages.reverse();
   lead.events.reverse();
   // Someone opened it: it stops lighting the "new lead" alert, and the one for a meeting booked since the last look
@@ -178,10 +181,10 @@ async function LeadView({ params }: { params: PageProps<"/leads/[id]">["params"]
           )}
 
           {/* Next to the stage: it is what a won quote asks for */}
-          {(needsApolice(lead) || lead.documents.length > 0) && (
+          {(needsApolice(lead) || policies.length > 0) && (
             <Card className="space-y-2">
               <div className="text-sm font-bold">Apólice ou contrato</div>
-              {lead.documents.map((d) => (
+              {policies.map((d) => (
                 <div key={d.id} className="text-sm">
                   <a href={`/api/leads/${lead.id}/documentos/${d.id}`} className="text-brand underline">
                     {d.name}
@@ -191,8 +194,25 @@ async function LeadView({ params }: { params: PageProps<"/leads/[id]">["params"]
                   </div>
                 </div>
               ))}
-              {!lead.documents.length && <p className="text-xs text-slate-500">Nenhum documento anexado. Para marcar o lead como Ganho, anexe a apólice (no consórcio, o contrato).</p>}
+              {!policies.length && <p className="text-xs text-slate-500">Nenhum documento anexado. Para marcar o lead como Ganho, anexe a apólice (no consórcio, o contrato).</p>}
               <ApoliceUpload leadId={lead.id} />
+            </Card>
+          )}
+
+          {/* What the client sent on WhatsApp (CNH, the current policy...): what the quote is made from */}
+          {clientFiles.length > 0 && (
+            <Card className="space-y-2">
+              <div className="text-sm font-bold">Documentos do cliente</div>
+              {clientFiles.map((d) => (
+                <div key={d.id} className="text-sm">
+                  <a href={`/api/leads/${lead.id}/documentos/${d.id}`} className="text-brand underline">
+                    {d.name}
+                  </a>
+                  <div className="text-xs text-slate-500">
+                    {sizeLabel(d.size)} · pelo WhatsApp em {dateTimeBr(d.createdAt)}
+                  </div>
+                </div>
+              ))}
             </Card>
           )}
 
