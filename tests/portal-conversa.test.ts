@@ -93,6 +93,7 @@ describe.skipIf(!dbUrl)("conversation route", () => {
     await say(lead.id, 2, "OUT", "Oi, Maria! Me manda seu CPF e a CNH, por favor.");
     await say(lead.id, 3, "IN", "123.456.789-09");
     await say(lead.id, 4, "IN", "[image recebido]");
+    await say(lead.id, 4, "IN", "[document recebido]\nminha apólice 12345678", { createdAt: new Date(at(4).getTime() + 30_000) });
     await say(lead.id, 5, "IN", "Quero a cotação até sexta", { mediaKind: "audio" });
     await say(lead.id, 6, "IN", "[audio recebido]", { mediaKind: "audio" });
     await say(lead.id, 7, "OUT", "Recebi! Já passo sua cotação.", { author: "Wellington" });
@@ -109,6 +110,7 @@ describe.skipIf(!dbUrl)("conversation route", () => {
       ["ATENDENTE", "Alice", "Oi, Maria! Me manda seu CPF e a CNH, por favor.", null, false],
       ["CLIENTE", null, HIDDEN, null, false],
       ["CLIENTE", null, "", "uma foto", false],
+      ["CLIENTE", null, `minha apólice ${HIDDEN}`, "um documento", false],
       ["CLIENTE", null, "Quero a cotação até sexta", null, true],
       ["CLIENTE", null, "", null, true],
       ["EQUIPE", null, "Recebi! Já passo sua cotação.", null, false],
