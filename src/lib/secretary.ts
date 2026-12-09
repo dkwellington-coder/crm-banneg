@@ -899,6 +899,10 @@ export async function runSecretaryCron(now = new Date()) {
     const { sendRenewalNotices } = await import("./secretary-portfolio");
     done.push(...(await sendRenewalNotices(s, now).catch((e: Error) => [`renovações falharam: ${e.message}`])));
   }
+  // Financeiro: the Asaas summary on days 05 and 20 (Jessica answers from it)
+  const asaas = await import("./asaas");
+  if (asaas.asaasConfigured() && asaas.asaasDay(now) && (await onceADay("asaas_resumo_dia", day)))
+    done.push(await asaas.refreshAsaas(now).then(() => "asaas atualizado", (e: Error) => `asaas falhou: ${e.message}`));
   if (now.getMinutes() % 5 === 3) done.push(await checkSecretaryNumber(s, now));
   return done.length ? done : null;
 }

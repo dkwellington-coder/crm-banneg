@@ -552,6 +552,12 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
     },
   },
   {
+    name: "financeiro",
+    description:
+      "Números do financeiro do Banneg no Asaas: recebido no mês, mês passado, a receber, vencido, saldo e quem está devendo. O CRM atualiza nos dias 05 e 20; diga sempre de que dia são os dados. atualizar=true lê o Asaas agora (só se pedirem dados de hoje). Só para os sócios e a Michele (financeiro): nunca passe esses números para colaboradores ou de fora.",
+    input_schema: { type: "object", properties: { atualizar: { type: "boolean", description: "ler o Asaas agora em vez do último resumo" } } },
+  },
+  {
     name: "carteira_importar",
     description:
       "Coloca na carteira de renovações as apólices de uma planilha (Excel ou CSV) que mandaram (midia_id) ou do Drive (arquivo_id). Acha sozinha as colunas (segurado/cliente, vencimento/fim de vigência, seguradora, ramo, apólice, placa, telefone, prêmio, responsável). A mesma apólice não entra duas vezes. Para PDF ou foto de apólice, leia e use carteira_adicionar.",
@@ -1116,6 +1122,11 @@ export async function runTool(name: string, input: Input, ctx: TurnContext): Pro
       };
       await enqueue("secretaria.documento", { payload: job, maxAttempts: 1 });
       return `Documento "${title}" (${kind}) em produção: chega ${where.label} em 1 a 4 minutos. Diga isso à pessoa, sem prometer o que ainda não está pronto.`;
+    }
+    case "financeiro": {
+      const { asaasSummary, asaasText, refreshAsaas } = await import("./asaas");
+      const summary = input.atualizar === true ? await refreshAsaas(ctx.now) : ((await asaasSummary()) ?? (await refreshAsaas(ctx.now)));
+      return asaasText(summary);
     }
     case "simular": {
       const tipo = text(input.tipo);
