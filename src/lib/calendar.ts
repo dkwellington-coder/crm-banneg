@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { googleAgendaFor } from "./google";
+import { agendaExtras, googleAgendaFor } from "./google";
 import type { BusinessHours } from "./settings";
 import { receivesMeetings } from "./areas";
 
@@ -130,16 +130,20 @@ export async function googleBusy(user: AgendaUser, from: Date, to: Date) {
   if (!agenda) return [];
   // Booked through someone else's Google: ask for the manager's own calendar (visible inside the same company)
   const calendarId = agenda.invite ?? agenda.calendarId;
+  // The owner's other calendars (his personal Gmail one, 2026-12-09) also block times; any of them not shared is skipped
+  const isOwner = (await db.user.findUnique({ where: { id: user.id }, select: { role: true } }))?.role === "OWNER";
+  const extras = isOwner ? (await agendaExtras()).filter((c) => c.toLowerCase() !== calendarId.toLowerCase()) : [];
   const res = await fetch("https://www.googleapis.com/calendar/v3/freeBusy", {
     method: "POST",
     headers: { Authorization: `Bearer ${agenda.accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ timeMin: from.toISOString(), timeMax: to.toISOString(), items: [{ id: calendarId }] }),
+    body: JSON.stringify({ timeMin: from.toISOString(), timeMax: to.toISOString(), items: [calendarId, ...extras].map((id) => ({ id })) }),
   });
   if (!res.ok) throw new Error(`Google Agenda (disponibilidade): HTTP ${res.status}`);
   const json = (await res.json()) as { calendars?: Record<string, { busy?: { start: string; end: string }[]; errors?: { reason: string }[] }> };
   const cal = json.calendars?.[calendarId];
   if (cal?.errors?.length) throw new Error(`Google Agenda sem acesso ao calendário ${calendarId} (${cal.errors[0].reason}).`);
-  return (cal?.busy ?? []).map((b) => ({ startsAt: new Date(b.start), endsAt: new Date(b.end) }));
+  const more = extras.flatMap((id) => (json.calendars?.[id]?.errors?.length ? [] : (json.calendars?.[id]?.busy ?? [])));
+  return [...(cal?.busy ?? []), ...more].map((b) => ({ startsAt: new Date(b.start), endsAt: new Date(b.end) }));
 }
 
 /** Each e-mail once, whatever the case it was typed in. */

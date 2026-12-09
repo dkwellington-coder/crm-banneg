@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { googleAgendaFor } from "./google";
+import { agendaExtras, googleAgendaFor } from "./google";
 import { createCalendarEvent, deleteCalendarEvent, moveCalendarEvent } from "./calendar";
 
 /**
@@ -15,7 +15,8 @@ export async function agendaOwner() {
 }
 
 // free: shown as "livre" on Google (a collaborator's meeting), so it does not block his own times
-export type AgendaEvent = { id: string; startsAt: Date; endsAt: Date; title: string; meet: string | null; guests: string[]; leadId: string | null; allDay: boolean; free: boolean };
+// calendar: set on events of another of his calendars (agenda_extras), which she reads but never moves or deletes
+export type AgendaEvent = { id: string; startsAt: Date; endsAt: Date; title: string; meet: string | null; guests: string[]; leadId: string | null; allDay: boolean; free: boolean; calendar?: string };
 
 type RawEvent = {
   id: string;
@@ -28,39 +29,54 @@ type RawEvent = {
   attendees?: { email?: string }[];
 };
 
-/** Everything on his agenda between two moments (also what he booked on the phone in that calendar). */
-export async function listAgenda(from: Date, to: Date): Promise<AgendaEvent[]> {
-  const owner = await agendaOwner();
-  const agenda = await googleAgendaFor(owner);
-  if (!agenda) throw new Error("A Agenda Google não está conectada no CRM (Integrações > Google Agenda).");
-  const calendarId = agenda.invite ?? agenda.calendarId;
+async function readCalendar(calendarId: string, accessToken: string, from: Date, to: Date) {
   const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
   url.searchParams.set("timeMin", from.toISOString());
   url.searchParams.set("timeMax", to.toISOString());
   url.searchParams.set("singleEvents", "true");
   url.searchParams.set("orderBy", "startTime");
   url.searchParams.set("maxResults", "100");
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${agenda.accessToken}` }, signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error(`Google Agenda (eventos): HTTP ${res.status}`);
-  const items = ((await res.json()) as { items?: RawEvent[] }).items ?? [];
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) throw Object.assign(new Error(`Google Agenda (eventos de ${calendarId}): HTTP ${res.status}`), { status: res.status });
+  return ((await res.json()) as { items?: RawEvent[] }).items ?? [];
+}
+
+/** Everything on his agendas between two moments: the CRM's one and his other calendars (also what he booked on the phone). */
+export async function listAgenda(from: Date, to: Date): Promise<AgendaEvent[]> {
+  const owner = await agendaOwner();
+  const agenda = await googleAgendaFor(owner);
+  if (!agenda) throw new Error("A Agenda Google não está conectada no CRM (Integrações > Google Agenda).");
+  const calendarId = agenda.invite ?? agenda.calendarId;
+  const items = await readCalendar(calendarId, agenda.accessToken, from, to);
+  const extras: { item: RawEvent; calendar: string }[] = [];
+  for (const cal of (await agendaExtras()).filter((c) => c.toLowerCase() !== calendarId.toLowerCase())) {
+    // One calendar he did not share does not stop the agenda
+    try {
+      extras.push(...(await readCalendar(cal, agenda.accessToken, from, to)).map((item) => ({ item, calendar: cal })));
+    } catch (e) {
+      console.warn(`[agenda] ${(e as Error).message}`);
+    }
+  }
   const ids = items.map((e) => e.id);
   const crm = ids.length ? await db.meeting.findMany({ where: { calendarEventId: { in: ids } }, select: { calendarEventId: true, leadId: true } }) : [];
-  return items
-    .filter((e) => e.status !== "cancelled")
-    .map((e) => {
-      const allDay = !e.start?.dateTime;
-      return {
-        id: e.id,
-        startsAt: new Date(e.start?.dateTime ?? `${e.start?.date}T00:00:00-03:00`),
-        endsAt: new Date(e.end?.dateTime ?? `${e.end?.date}T00:00:00-03:00`),
-        title: e.summary || "(sem título)",
-        meet: e.hangoutLink ?? null,
-        guests: (e.attendees ?? []).map((a) => a.email ?? "").filter(Boolean),
-        leadId: crm.find((m) => m.calendarEventId === e.id)?.leadId ?? null,
-        allDay,
-        free: e.transparency === "transparent",
-      };
-    });
+  const toEvent = (e: RawEvent, calendar?: string): AgendaEvent => {
+    const allDay = !e.start?.dateTime;
+    return {
+      id: e.id,
+      startsAt: new Date(e.start?.dateTime ?? `${e.start?.date}T00:00:00-03:00`),
+      endsAt: new Date(e.end?.dateTime ?? `${e.end?.date}T00:00:00-03:00`),
+      title: e.summary || "(sem título)",
+      meet: e.hangoutLink ?? null,
+      guests: (e.attendees ?? []).map((a) => a.email ?? "").filter(Boolean),
+      leadId: calendar ? null : (crm.find((m) => m.calendarEventId === e.id)?.leadId ?? null),
+      allDay,
+      free: e.transparency === "transparent",
+      ...(calendar ? { calendar } : {}),
+    };
+  };
+  return [...items.filter((e) => e.status !== "cancelled").map((e) => toEvent(e)), ...extras.filter((x) => x.item.status !== "cancelled").map((x) => toEvent(x.item, x.calendar))].sort(
+    (a, b) => a.startsAt.getTime() - b.startsAt.getTime(),
+  );
 }
 
 /** "Camila · Reunião com a Porto": every meeting of the team on his agenda starts with whose it is (Wellington, 2026-11-26). */

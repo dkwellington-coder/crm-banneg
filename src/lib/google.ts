@@ -144,3 +144,13 @@ export async function googleAgendaFor(user: { id: string; email: string; calenda
   }
   return null;
 }
+
+/**
+ * Other calendars of the owner that the CRM and Jessica must also see (Wellington, 2026-12-09: his personal Gmail
+ * agenda besides wellington@banneg.com.br). Kept in Setting "agenda_extras" (a list of calendar ids, never in the code).
+ * They are read with the owner's Google access, so each must be shared with that account ("ver todos os detalhes").
+ */
+export async function agendaExtras(): Promise<string[]> {
+  const v = (await db.setting.findUnique({ where: { key: "agenda_extras" } }))?.value;
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.includes("@")) : [];
+}

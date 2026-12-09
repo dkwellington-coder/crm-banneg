@@ -653,12 +653,33 @@ export function taskLine(t: Pick<SecretaryTask, "title" | "assignee" | "dueAt" |
     .join(" ");
 }
 
-/** Where a task's reminder and chasing go: to a collaborator in private (they are not in the group), else the group. */
-export function taskChat(s: SecretarySettings, task: Pick<SecretaryTask, "assigneePhone" | "chatId">) {
-  // Noted in the team group: reminded and chased there
+/**
+ * Where a task's reminder and chasing go (Wellington, 2026-12-09: "os lembretes no particular de cada um, aonde eles
+ * pedem; o grupo Tarefas é só das tarefas em conjunto do Wellington e do Franklin"):
+ * - noted in the team group: there;
+ * - for a collaborator: their private chat (they are not in the partners' group);
+ * - noted in the partners' group: there (the joint tasks);
+ * - asked in private: back in that conversation, or to the person it was given to;
+ * - made on the CRM screen (no chat): the group, as before.
+ */
+export function taskChat(s: SecretarySettings, task: Pick<SecretaryTask, "assignee" | "assigneePhone" | "chatId" | "createdBy">) {
   if (s.teamGroup && task.chatId === s.teamGroup.id) return s.teamGroup.id;
-  const member = memberByPhone(s.members, task.assigneePhone);
-  return roleOf(member) === "colaborador" ? `${waNumber(member!.phone)}@s.whatsapp.net` : s.group!.id;
+  const member = memberByPhone(s.members, task.assigneePhone) ?? memberByName(s.members, task.assignee);
+  const privateOf = (m: SecretaryMember) => (onlyDigits(m.phone).length >= 10 ? `${waNumber(m.phone)}@s.whatsapp.net` : null);
+  if (member && roleOf(member) === "colaborador" && privateOf(member)) return privateOf(member)!;
+  if (s.group && task.chatId === s.group.id) return s.group.id;
+  const inPrivate = !!task.chatId && !task.chatId.endsWith("@g.us");
+  const creator = memberByName(s.members, task.createdBy);
+  if (!inPrivate) return s.group!.id;
+  if (!member || member === creator) return task.chatId!;
+  return privateOf(member) ?? task.chatId!;
+}
+
+/** A partner's own task, kept in their private chat: out of the group's morning list, in their own private list. */
+export function partnerPrivate(s: SecretarySettings, t: Pick<SecretaryTask, "assignee" | "assigneePhone" | "chatId" | "createdBy">) {
+  const member = memberByPhone(s.members, t.assigneePhone) ?? memberByName(s.members, t.assignee);
+  const chat = taskChat(s, t);
+  return roleOf(member) === "socio" && !chat.endsWith("@g.us");
 }
 
 // ---------- Rotinas (2026-12-02): tasks that come back ----------
@@ -864,7 +885,9 @@ export async function runSecretaryCron(now = new Date()) {
   // Routines nobody did yesterday move to today before any list goes out
   if (hour >= 5 && (await onceADay("secretaria_rotinas", day))) done.push(`rotinas movidas: ${await rollRoutines(now)}`);
   if (business && hour >= MORNING_HOUR && hour < 12 && (weekly || s.daily) && (await onceADay("secretaria_morning", day))) {
-    const tasks = await db.secretaryTask.findMany({ where: { status: "aberta", kind: { not: "lembrete" } }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }], take: 300 });
+    const all = await db.secretaryTask.findMany({ where: { status: "aberta", kind: { not: "lembrete" } }, orderBy: [{ dueAt: "asc" }, { createdAt: "asc" }], take: 300 });
+    // A partner's private tasks go in their own private list (sendTeamMornings), not in the group's
+    const tasks = all.filter((t) => !partnerPrivate(s, t));
     const meetings = await upcomingMeetings(now, dayStart(addDays(day, weekly ? 7 : 1)));
     const partners = s.members.filter((m) => roleOf(m) === "socio").map((m) => m.name);
     const text = morningText({ weekly, today: day, tasks, meetings, now, fullRoutines: partners });
@@ -880,9 +903,12 @@ export async function runSecretaryCron(now = new Date()) {
   return done.length ? done : null;
 }
 
-/** Each collaborator's list in private; one failing does not stop the others. */
+/**
+ * Each collaborator's list in private; one failing does not stop the others. A partner gets one too, only with the
+ * tasks that live in their private chat (2026-12-09): the joint ones stay in the group's list.
+ */
 export async function sendTeamMornings(s: SecretarySettings, now: Date) {
-  const crew = s.members.filter((m) => roleOf(m) === "colaborador" && onlyDigits(m.phone).length >= 10);
+  const crew = s.members.filter((m) => onlyDigits(m.phone).length >= 10);
   if (!crew.length) return [];
   const { day, weekday } = brClock(now);
   const weekly = weekday === 1;
@@ -892,7 +918,9 @@ export async function sendTeamMornings(s: SecretarySettings, now: Date) {
   for (const m of crew) {
     const name = m.name.trim().toLowerCase();
     const first = name.split(/\s+/)[0];
-    const mine = tasks.filter((t) => (memberByPhone(s.members, t.assigneePhone) ?? memberByName(s.members, t.assignee)) === m);
+    const partner = roleOf(m) === "socio";
+    const mine = tasks.filter((t) => (memberByPhone(s.members, t.assigneePhone) ?? memberByName(s.members, t.assignee)) === m && (!partner || partnerPrivate(s, t)));
+    if (partner && !mine.length) continue;
     // Their own meetings are on Wellington's agenda titled "Camila · Reunião com a Porto"
     const theirs = meetings.filter((x) => {
       const owner = x.title.split(" · ")[0]?.trim().toLowerCase();
